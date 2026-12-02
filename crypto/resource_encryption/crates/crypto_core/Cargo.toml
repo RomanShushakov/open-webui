@@ -1,0 +1,27 @@
+[package]
+name = "crypto_core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = [
+    "aes",
+    "alloc",
+    "zeroize",
+] }
+argon2 = { version = "0.6.0", default-features = false, features = [
+    "alloc",
+    "zeroize",
+] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["serde"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
