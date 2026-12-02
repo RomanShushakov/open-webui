@@ -18,21 +18,13 @@ resource_encryption/
     Cargo.lock
     rust-toolchain.toml
     README.md
+    commands.md
     crates/
-        crypto_core/
-            Cargo.toml
-            src/
-                lib.rs
-                error.rs
-                random.rs
-                cipher.rs
-                key_manager.rs
-                key_derivation.rs
-                key_wrapping.rs
-                encoding.rs
-                context.rs
-                envelope.rs
-                backup.rs
+        crypto_core/        # Cryptographic primitives and envelopes
+        crypto_wasm/        # Vault state and WASM bindings
+    browser/                # Protocol, worker and asynchronous client
+    tests/                  # Native-independent browser and protocol tests
+    target/                 # Generated artifacts (ignored)
 ```
 
 ### crypto_core
@@ -53,6 +45,14 @@ Platform-independent cryptographic operations and encrypted persistence formats.
 | backup | Encrypted key backup, recovery and passphrase changes |
 
 The core has no dependency on Open WebUI frontend or backend components.
+
+### crypto_wasm
+
+Owns the in-memory vault state and exposes the synchronous browser-compatible WASM API. See [WASM bindings](crates/crypto_wasm/README.md).
+
+### browser
+
+Provides a dedicated module worker and asynchronous application-facing client. See [browser runtime](browser/README.md).
 
 ## Cryptographic Design
 
@@ -221,37 +221,31 @@ Previously exported backups remain protected by their original passphrases. Chan
 
 A master key backup does not contain encrypted resource content. Resource envelopes must remain available separately.
 
-## Planned Client-Side Architecture
+## Client-Side Architecture
 
 ```text
-Browser
+Application (future Open WebUI integration)
     |
-    +-- Key Management UI
-    |
-    +-- Dedicated Web Worker
+    +-- ResourceEncryptionClient
     |       |
-    |       +-- Rust / WASM bindings
+    |       +-- Versioned worker protocol
     |               |
-    |               +-- crypto_core
+    |               +-- Dedicated Web Worker
+    |                       |
+    |                       +-- crypto_wasm (vault state)
+    |                               |
+    |                               +-- crypto_core
     |
-    +-- IndexedDB
-    |       |
-    |       +-- Encrypted master key envelope
+    +-- IndexedDB (planned: encrypted master envelope)
     |
-    +-- Encrypted resource API
-            |
-            v
-        Open WebUI Backend
-            |
-            v
-        Encrypted resource envelopes
+    +-- Backend API (planned: encrypted resource envelopes)
 ```
 
-The browser will be responsible for key generation, unlocking, encryption, decryption, backup and recovery.
+The worker owns the WASM instance and unlocked vault. The application owns the encrypted envelopes and is responsible for preserving them. A new worker starts empty; it can load a preserved master envelope and unlock it with the passphrase. No automatic retry or persistent storage is implemented.
 
-The backend will be responsible for authenticated resource ownership and encrypted envelope persistence.
+The asynchronous client validates requests and responses, bounds outstanding inputs, transfers dedicated binary copies and terminates on fatal failures. The worker executes operations sequentially. Browser execution and recovery have been tested independently of Open WebUI.
 
-Browser integration and backend persistence are not implemented yet.
+The future backend must enforce authenticated resource ownership. The future browser storage layer must handle transactional envelope replacement, reload recovery and multi-tab coordination.
 
 ## Security Model and Limitations
 
@@ -276,120 +270,30 @@ This implementation is an experimental cryptographic foundation and has not unde
 
 ## Build and Testing
 
-### Toolchain
-
-- Rust: 1.100.1
-- Rust edition: 2024
-- WASM target: wasm32-unknown-unknown
-
-The workspace maintains its own toolchain configuration and dependency lockfile, independently of the existing OpenMLS implementation.
-
-### Format
-
-```bash
-cargo fmt --all
-```
-
-### Run Tests
-
-```bash
-cargo test --workspace --locked
-```
-
-### Static Analysis
-
-```bash
-cargo clippy --workspace --all-targets --locked -- -D warnings
-```
-
-### Check WASM Compatibility
-
-```bash
-cargo check --workspace \
-  --locked \
-  --target wasm32-unknown-unknown
-```
-
-### Build for WASM Target
-
-```bash
-cargo build --workspace \
-  --locked \
-  --release \
-  --target wasm32-unknown-unknown
-```
-
-The WASM target build currently verifies core library compatibility. Browser-executable bindings and runtime tests will be introduced separately.
+The independent workspace uses Rust 1.100.1, edition 2024, wasm32-unknown-unknown and wasm-bindgen 0.2.130. Generated browser bindings are not committed. See [commands](commands.md) for reproducible builds and [verification](tests/README.md) for test coverage and measurements.
 
 ## Verification Status
 
-Initial verification completed on 2026-12-02.
+Phase 1 and Phase 2 implementation verified locally on 2026-12-02:
 
-- 128 unit tests passed.
-- AES-256-GCM known-answer test passed.
-- Argon2id known-answer test passed.
-- Key hierarchy restoration tests passed.
-- Encrypted backup and recovery tests passed.
-- Passphrase change tests passed.
-- Ciphertext and metadata manipulation tests passed.
-- Mixed resource revision rejection tests passed.
-- Maximum resource size tests passed.
-- Native Clippy verification passed.
-- WASM target compatibility and release build passed.
+- 128 crypto_core and 78 crypto_wasm native unit tests passed.
+- 34 JavaScript protocol tests passed.
+- Direct WASM browser suite and eight worker browser suites passed.
+- Native Clippy, WASM compatibility check and release build passed.
 
-### Initial Performance Measurements
-
-Individual native Rust release test execution times:
-
-| Operation | Approximate duration |
-|---|---:|
-| Argon2id key derivation | 250 ms |
-| Master key envelope lifecycle | 490 ms |
-| Complete vault restoration | 460 ms |
-| Passphrase change | 800 ms |
-| 16 MiB resource lifecycle | 240 ms |
-
-These measurements are preliminary observations, not formal benchmarks. Browser WASM performance remains to be evaluated.
+These are development verification results, not an independent security audit. The worker is an execution isolation mechanism, not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits. See the component documentation for details.
 
 ## Development Roadmap
 
-### Phase 1 - Cryptographic Core
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Independent cryptographic core | Implemented and committed |
+| 2 | WASM bindings and worker runtime | Implemented and tested; final documentation and commit pending |
+| 3 | IndexedDB vault persistence | Planned |
+| 4 | Open WebUI key management interface | Planned |
+| 5 | Encrypted chat persistence and ownership API | Planned |
+| 6 | Encrypted chat inference integration | Planned |
+| 7 | Encrypted Notes and files | Planned |
+| 8 | Security and integration verification | Planned |
 
-Implemented and initially verified.
-
-### Phase 2 - WASM Bindings
-
-- Independent crypto_wasm crate.
-- Browser-compatible cryptographic interface.
-- Vault lifecycle management.
-- Browser runtime tests.
-- Dedicated Web Worker integration.
-
-### Phase 3 - Browser Key Management
-
-- IndexedDB persistence.
-- Vault creation and unlocking.
-- Vault locking.
-- Encrypted backup export and import.
-- Passphrase management.
-- Dedicated Key Management UI.
-
-### Phase 4 - Encrypted Resource Persistence
-
-- Backend encrypted resource models.
-- Authenticated persistence API.
-- Resource ownership validation.
-- Encrypted resource restoration.
-
-### Phase 5 - Encrypted AI Chats
-
-- Dedicated encrypted chat interface.
-- Client-side chat history encryption.
-- Integration with existing inference mechanisms.
-- Plaintext persistence and logging verification.
-
-### Phase 6 - Additional Resource Types
-
-- Encrypted Notes.
-- Encrypted files.
-- Further security and performance evaluation.
+Before inference integration, verify temporary chat handling, plaintext response buffers, logs, caches, files and other persistence paths. Remote inference still requires plaintext unless a separate confidential inference architecture is introduced.
