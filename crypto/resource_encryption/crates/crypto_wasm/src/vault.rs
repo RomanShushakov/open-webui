@@ -326,6 +326,54 @@ impl Vault {
         Ok(())
     }
 
+    /// Prepare a replacement master key envelope without
+    /// modifying the current vault.
+    ///
+    /// The vault must be unlocked, and the current
+    /// passphrase must be authenticated.
+    pub(crate) fn prepare_passphrase_change(
+        &self,
+        current_passphrase: &[u8],
+        new_passphrase: &[u8],
+        parameters: &KdfParameters,
+    ) -> VaultResult<MasterKeyEnvelope> {
+        let envelope = match &self.state {
+            VaultState::Empty => {
+                return Err(VaultError::NotConfigured);
+            }
+
+            VaultState::Locked { .. } => {
+                return Err(VaultError::Locked);
+            }
+
+            VaultState::Unlocked { envelope, .. } => envelope,
+        };
+
+        let identity = envelope.identity();
+
+        Ok(backup::change_passphrase(
+            envelope,
+            &identity,
+            current_passphrase,
+            new_passphrase,
+            parameters,
+        )?)
+    }
+
+    /// Install a prepared replacement master key envelope.
+    ///
+    /// The caller must supply an envelope prepared from
+    /// this unlocked vault.
+    pub(crate) fn install_passphrase_change(&mut self, updated: MasterKeyEnvelope) {
+        match &mut self.state {
+            VaultState::Unlocked { envelope, .. } => {
+                *envelope = updated;
+            }
+
+            _ => unreachable!("Passphrase replacement requires an unlocked vault"),
+        }
+    }
+
     /// Change the passphrase protecting the current master key.
     ///
     /// The existing master key and resource identities are
@@ -341,31 +389,12 @@ impl Vault {
         new_passphrase: &[u8],
         parameters: &KdfParameters,
     ) -> VaultResult<String> {
-        let envelope = match &mut self.state {
-            VaultState::Empty => {
-                return Err(VaultError::NotConfigured);
-            }
-
-            VaultState::Locked { .. } => {
-                return Err(VaultError::Locked);
-            }
-
-            VaultState::Unlocked { envelope, .. } => envelope,
-        };
-
-        let identity = envelope.identity();
-
-        let updated = backup::change_passphrase(
-            envelope,
-            &identity,
-            current_passphrase,
-            new_passphrase,
-            parameters,
-        )?;
+        let updated =
+            self.prepare_passphrase_change(current_passphrase, new_passphrase, parameters)?;
 
         let json = updated.to_json()?;
 
-        *envelope = updated;
+        self.install_passphrase_change(updated);
 
         Ok(json)
     }

@@ -4,7 +4,7 @@
 //! vault persistence. Plaintext master keys remain owned by Vault
 //! and are never passed to the storage layer.
 
-use crypto_core::key_derivation::KdfParameters;
+use crypto_core::{context::ResourceType, key_derivation::KdfParameters};
 use crypto_storage::{
     VaultStorage, error::StorageError, record::VaultRecord, schema::validate_account_id,
 };
@@ -272,6 +272,89 @@ impl PersistentVault {
         }
     }
 
+    /// Change the passphrase protecting the persistent master key.
+    ///
+    /// Preparation does not modify the active cryptographic state.
+    /// The replacement becomes active only after successful
+    /// persistent transaction completion.
+    ///
+    /// Failed or interrupted persistence requires reinitialization.
+    pub async fn change_passphrase(
+        &mut self,
+        current_passphrase: &[u8],
+        new_passphrase: &[u8],
+        parameters: &KdfParameters,
+        timestamp: u64,
+    ) -> VaultResult<()> {
+        match self.status() {
+            PersistentVaultStatus::Uninitialized => {
+                return Err(VaultError::NotInitialized);
+            }
+
+            PersistentVaultStatus::Empty => {
+                return Err(VaultError::NotConfigured);
+            }
+
+            PersistentVaultStatus::Locked => {
+                return Err(VaultError::Locked);
+            }
+
+            PersistentVaultStatus::Unlocked => {}
+        }
+
+        self.verify_current_record().await?;
+
+        let (updated, envelope) = match &self.state {
+            PersistentState::Configured { vault, record } => {
+                let updated = vault.prepare_passphrase_change(
+                    current_passphrase,
+                    new_passphrase,
+                    parameters,
+                )?;
+
+                let envelope = updated.to_json()?;
+
+                // Validate the proposed revision before moving
+                // the active vault into the pending operation.
+                record.revise(&envelope, timestamp)?;
+
+                (updated, envelope)
+            }
+
+            _ => unreachable!("Verified persistent vault is not configured"),
+        };
+
+        // Move the existing cryptographic state into the pending
+        // operation. Cancellation must not leave an outdated
+        // configuration active.
+        let previous = std::mem::replace(&mut self.state, PersistentState::Uninitialized);
+
+        let PersistentState::Configured { mut vault, record } = previous else {
+            unreachable!("Prepared persistent vault is not configured");
+        };
+
+        let committed = self
+            .storage
+            .update(
+                &self.account_id,
+                record.vault_id(),
+                record.generation_id(),
+                record.revision(),
+                &envelope,
+                timestamp,
+            )
+            .await?;
+
+        vault.install_passphrase_change(updated);
+
+        self.state = PersistentState::Configured {
+            vault,
+            record: committed,
+        };
+
+        Ok(())
+    }
+
     /// Lock the configured vault and release its plaintext master key.
     ///
     /// Locking does not modify persistent records or close storage.
@@ -290,6 +373,143 @@ impl PersistentVault {
         self.state = PersistentState::Uninitialized;
 
         self.storage.close();
+    }
+
+    /// Export the encrypted backup of the current committed vault.
+    ///
+    /// Exporting is permitted while locked or unlocked.
+    /// Stale persistent records require reinitialization.
+    pub async fn export_backup(&mut self) -> VaultResult<String> {
+        self.verify_current_record().await?;
+
+        match &self.state {
+            PersistentState::Configured { vault, .. } => vault.export_backup(),
+
+            _ => unreachable!("Verified persistent vault is not configured"),
+        }
+    }
+
+    /// Authenticate and restore an encrypted vault backup.
+    ///
+    /// Restoration is permitted only from the initialized
+    /// empty state.
+    ///
+    /// The restored cryptographic identity is preserved,
+    /// while persistence creates a new local generation.
+    ///
+    /// Failed or interrupted persistence requires reinitialization.
+    pub async fn import_backup(
+        &mut self,
+        json: &str,
+        passphrase: &[u8],
+        timestamp: u64,
+    ) -> VaultResult<()> {
+        match &self.state {
+            PersistentState::Uninitialized => {
+                return Err(VaultError::NotInitialized);
+            }
+
+            PersistentState::Configured { .. } => {
+                return Err(VaultError::AlreadyConfigured);
+            }
+
+            PersistentState::Empty => {}
+        }
+
+        if !self.storage.is_open() {
+            self.state = PersistentState::Uninitialized;
+
+            return Err(
+                StorageError::StorageNotOpen("Persistent vault storage is not open").into(),
+            );
+        }
+
+        let mut candidate = Box::new(Vault::new());
+
+        candidate.import_backup(json, passphrase)?;
+
+        let identity = candidate.identity().ok_or(VaultError::NotConfigured)?;
+
+        let envelope = candidate.export_envelope()?;
+
+        let proposed =
+            VaultRecord::create(&self.account_id, identity.vault_id, &envelope, timestamp)?;
+
+        self.state = PersistentState::Uninitialized;
+
+        let record = self.storage.create(&proposed).await?;
+
+        self.state = PersistentState::Configured {
+            vault: candidate,
+            record,
+        };
+
+        Ok(())
+    }
+
+    /// Return the verified unlocked cryptographic vault.
+    ///
+    /// Persistent state is checked before each resource operation.
+    async fn unlocked_vault(&mut self) -> VaultResult<&Vault> {
+        match self.status() {
+            PersistentVaultStatus::Uninitialized => {
+                return Err(VaultError::NotInitialized);
+            }
+
+            PersistentVaultStatus::Empty => {
+                return Err(VaultError::NotConfigured);
+            }
+
+            PersistentVaultStatus::Locked => {
+                return Err(VaultError::Locked);
+            }
+
+            PersistentVaultStatus::Unlocked => {}
+        }
+
+        self.verify_current_record().await?;
+
+        match &self.state {
+            PersistentState::Configured { vault, .. } => Ok(vault.as_ref()),
+
+            _ => unreachable!("Verified persistent vault is not configured"),
+        }
+    }
+
+    /// Encrypt a new resource using the verified persistent vault.
+    pub async fn encrypt_resource(
+        &mut self,
+        resource_type: ResourceType,
+        plaintext: &[u8],
+    ) -> VaultResult<String> {
+        self.unlocked_vault()
+            .await?
+            .encrypt_resource(resource_type, plaintext)
+    }
+
+    /// Decrypt a resource using the verified persistent vault.
+    pub async fn decrypt_resource(
+        &mut self,
+        resource_type: ResourceType,
+        resource_id: Uuid,
+        json: &str,
+    ) -> VaultResult<Vec<u8>> {
+        self.unlocked_vault()
+            .await?
+            .decrypt_resource(resource_type, resource_id, json)
+    }
+
+    /// Update an existing encrypted resource.
+    pub async fn update_resource(
+        &mut self,
+        resource_type: ResourceType,
+        resource_id: Uuid,
+        json: &str,
+        plaintext: &[u8],
+    ) -> VaultResult<String> {
+        self.unlocked_vault()
+            .await?
+            .update_resource(resource_type, resource_id, json, plaintext)
     }
 }
 
