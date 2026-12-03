@@ -79,7 +79,7 @@ mod tests {
 
         waiters.complete(Ok(()));
 
-        assert_eq!(receive_completion(receiver).await, Ok(()),);
+        assert_eq!(receive_completion(receiver).await, Ok(()));
     }
 
     #[wasm_bindgen_test]
@@ -109,11 +109,11 @@ mod tests {
 
         waiters.complete(Err(error.clone()));
 
-        assert_eq!(receive_completion(first).await, Err(error.clone()),);
+        assert_eq!(receive_completion(first).await, Err(error.clone()));
 
-        assert_eq!(receive_completion(second).await, Err(error.clone()),);
+        assert_eq!(receive_completion(second).await, Err(error.clone()));
 
-        assert_eq!(receive_completion(third).await, Err(error),);
+        assert_eq!(receive_completion(third).await, Err(error));
     }
 
     #[wasm_bindgen_test]

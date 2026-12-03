@@ -38,6 +38,6 @@ mod tests {
 
     #[test]
     fn returns_library_version() {
-        assert_eq!(library_version(), env!("CARGO_PKG_VERSION"),);
+        assert_eq!(library_version(), env!("CARGO_PKG_VERSION"));
     }
 }

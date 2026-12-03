@@ -110,7 +110,7 @@ async fn creates_database_with_expected_schema() {
 
     let database = open_database(&name).await.unwrap();
 
-    assert_eq!(database.as_database().name(), name,);
+    assert_eq!(database.as_database().name(), name);
 
     assert_eq!(
         database.as_database().version(),
@@ -143,7 +143,7 @@ async fn dropping_database_owner_closes_connection() {
 
     assert!(
         handle
-            .transaction_with_str_and_mode(VAULT_STORE_NAME, IdbTransactionMode::Readonly,)
+            .transaction_with_str_and_mode(VAULT_STORE_NAME, IdbTransactionMode::Readonly)
             .is_err()
     );
 
@@ -173,7 +173,7 @@ async fn reuses_open_connection() {
         .with_database(|database| Ok(database.as_database().clone()))
         .unwrap();
 
-    assert!(js_sys::Object::is(first.as_ref(), second.as_ref(),));
+    assert!(js_sys::Object::is(first.as_ref(), second.as_ref()));
 
     manager.close();
 
@@ -199,11 +199,11 @@ async fn shares_concurrent_database_opening() {
     {
         let mut context = Context::from_waker(Waker::noop());
 
-        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
 
         assert!(manager.state().is_opening());
 
-        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending));
     }
 
     first.await.unwrap();
@@ -230,9 +230,9 @@ async fn dropping_first_caller_preserves_opening() {
     {
         let mut context = Context::from_waker(Waker::noop());
 
-        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
 
-        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending));
     }
 
     drop(first);
@@ -262,9 +262,9 @@ async fn closing_cancels_pending_opening_callers() {
     {
         let mut context = Context::from_waker(Waker::noop());
 
-        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
 
-        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending));
     }
 
     manager.close();
@@ -294,7 +294,7 @@ async fn reopens_after_cancelled_opening() {
     {
         let mut context = Context::from_waker(Waker::noop());
 
-        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
     }
 
     manager.close();
@@ -328,7 +328,7 @@ async fn cancels_started_database_opening() {
     {
         let mut context = Context::from_waker(Waker::noop());
 
-        assert!(matches!(opening.as_mut().poll(&mut context), Poll::Pending,));
+        assert!(matches!(opening.as_mut().poll(&mut context), Poll::Pending));
     }
 
     // The browser request has already been initiated.
@@ -455,7 +455,7 @@ async fn cleans_up_blocked_opening_request() {
     // so the pending browser request can continue.
     blocking_database.close();
 
-    assert!(matches!(result, Err(StorageError::StorageBlocked(_)),));
+    assert!(matches!(result, Err(StorageError::StorageBlocked(_))));
 
     assert!(state.has_failed());
 
@@ -532,7 +532,7 @@ async fn reopens_after_external_invalidation() {
         .with_database(|database| Ok(database.as_database().clone()))
         .unwrap();
 
-    assert!(!js_sys::Object::is(previous.as_ref(), current.as_ref(),));
+    assert!(!js_sys::Object::is(previous.as_ref(), current.as_ref()));
 
     manager.close();
 

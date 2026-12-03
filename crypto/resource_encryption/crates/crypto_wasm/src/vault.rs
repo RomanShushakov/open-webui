@@ -404,7 +404,7 @@ mod tests {
 
         let envelope = MasterKeyEnvelope::from_json(&json)?;
 
-        assert_eq!(vault.identity(), Some(envelope.identity()),);
+        assert_eq!(vault.identity(), Some(envelope.identity()));
 
         Ok(())
     }
@@ -414,7 +414,7 @@ mod tests {
         let (mut vault, _) = create_vault()?;
 
         assert!(matches!(
-            vault.create(PASSPHRASE, &KdfParameters::default(),),
+            vault.create(PASSPHRASE, &KdfParameters::default()),
             Err(VaultError::AlreadyConfigured)
         ));
 
@@ -426,7 +426,7 @@ mod tests {
         let mut vault = Vault::new();
 
         assert!(matches!(
-            vault.create(b"", &KdfParameters::default(),),
+            vault.create(b"", &KdfParameters::default()),
             Err(VaultError::Crypto(CryptoError::EmptyPassphrase))
         ));
 
@@ -677,7 +677,7 @@ mod resource_tests {
 
         let (identity, json) = create_resource(&vault, ResourceType::Chat)?;
 
-        assert_eq!(identity.resource_type, ResourceType::Chat,);
+        assert_eq!(identity.resource_type, ResourceType::Chat);
 
         assert!(!json.contains("Confidential resource content"));
 
@@ -690,7 +690,7 @@ mod resource_tests {
 
         let (identity, _) = create_resource(&vault, ResourceType::Note)?;
 
-        assert_eq!(identity.resource_type, ResourceType::Note,);
+        assert_eq!(identity.resource_type, ResourceType::Note);
 
         Ok(())
     }
@@ -701,7 +701,7 @@ mod resource_tests {
 
         let (identity, _) = create_resource(&vault, ResourceType::File)?;
 
-        assert_eq!(identity.resource_type, ResourceType::File,);
+        assert_eq!(identity.resource_type, ResourceType::File);
 
         Ok(())
     }
@@ -750,7 +750,7 @@ mod resource_tests {
         let vault = Vault::new();
 
         assert!(matches!(
-            vault.encrypt_resource(ResourceType::Chat, CONTENT,),
+            vault.encrypt_resource(ResourceType::Chat, CONTENT),
             Err(VaultError::NotConfigured)
         ));
     }
@@ -760,7 +760,7 @@ mod resource_tests {
         let vault = Vault::new();
 
         assert!(matches!(
-            vault.decrypt_resource(ResourceType::Chat, Uuid::nil(), "",),
+            vault.decrypt_resource(ResourceType::Chat, Uuid::nil(), ""),
             Err(VaultError::NotConfigured)
         ));
     }
@@ -770,7 +770,7 @@ mod resource_tests {
         let vault = Vault::new();
 
         assert!(matches!(
-            vault.update_resource(ResourceType::Chat, Uuid::nil(), "", CONTENT,),
+            vault.update_resource(ResourceType::Chat, Uuid::nil(), "", CONTENT),
             Err(VaultError::NotConfigured)
         ));
     }
@@ -782,7 +782,7 @@ mod resource_tests {
         vault.lock();
 
         assert!(matches!(
-            vault.encrypt_resource(ResourceType::Chat, CONTENT,),
+            vault.encrypt_resource(ResourceType::Chat, CONTENT),
             Err(VaultError::Locked)
         ));
 
@@ -798,7 +798,7 @@ mod resource_tests {
         vault.lock();
 
         assert!(matches!(
-            vault.decrypt_resource(ResourceType::Chat, identity.resource_id, &json,),
+            vault.decrypt_resource(ResourceType::Chat, identity.resource_id, &json),
             Err(VaultError::Locked)
         ));
 
@@ -833,7 +833,7 @@ mod resource_tests {
         let (identity, json) = create_resource(&vault, ResourceType::Chat)?;
 
         assert!(matches!(
-            vault.decrypt_resource(ResourceType::Note, identity.resource_id, &json,),
+            vault.decrypt_resource(ResourceType::Note, identity.resource_id, &json),
             Err(VaultError::Crypto(CryptoError::ResourceIdentityMismatch))
         ));
 
@@ -849,7 +849,7 @@ mod resource_tests {
         let (other_identity, _) = create_resource(&vault, ResourceType::Chat)?;
 
         assert!(matches!(
-            vault.decrypt_resource(ResourceType::Chat, other_identity.resource_id, &json,),
+            vault.decrypt_resource(ResourceType::Chat, other_identity.resource_id, &json),
             Err(VaultError::Crypto(CryptoError::ResourceIdentityMismatch))
         ));
 
@@ -864,7 +864,7 @@ mod resource_tests {
         let (identity, json) = create_resource(&first, ResourceType::Chat)?;
 
         assert!(matches!(
-            second.decrypt_resource(ResourceType::Chat, identity.resource_id, &json,),
+            second.decrypt_resource(ResourceType::Chat, identity.resource_id, &json),
             Err(VaultError::Crypto(CryptoError::ResourceIdentityMismatch))
         ));
 
@@ -972,7 +972,7 @@ mod backup_tests {
     fn exports_backup_from_unlocked_vault() -> VaultResult<()> {
         let (vault, envelope) = create_vault()?;
 
-        assert_eq!(vault.export_backup()?, envelope,);
+        assert_eq!(vault.export_backup()?, envelope);
 
         Ok(())
     }
@@ -983,9 +983,9 @@ mod backup_tests {
 
         vault.lock();
 
-        assert_eq!(vault.export_backup()?, envelope,);
+        assert_eq!(vault.export_backup()?, envelope);
 
-        assert_eq!(vault.status(), VaultStatus::Locked,);
+        assert_eq!(vault.status(), VaultStatus::Locked);
 
         Ok(())
     }
@@ -1011,9 +1011,9 @@ mod backup_tests {
 
         restored.import_backup(&backup, PASSPHRASE)?;
 
-        assert_eq!(restored.status(), VaultStatus::Unlocked,);
+        assert_eq!(restored.status(), VaultStatus::Unlocked);
 
-        assert_eq!(restored.identity(), identity,);
+        assert_eq!(restored.identity(), identity);
 
         Ok(())
     }
@@ -1022,9 +1022,9 @@ mod backup_tests {
     fn rejects_invalid_backup() {
         let mut vault = Vault::new();
 
-        assert!(vault.import_backup("invalid-json", PASSPHRASE,).is_err());
+        assert!(vault.import_backup("invalid-json", PASSPHRASE).is_err());
 
-        assert_eq!(vault.status(), VaultStatus::Empty,);
+        assert_eq!(vault.status(), VaultStatus::Empty);
     }
 
     #[test]
@@ -1036,11 +1036,11 @@ mod backup_tests {
         let mut restored = Vault::new();
 
         assert!(matches!(
-            restored.import_backup(&backup, b"incorrect-passphrase",),
+            restored.import_backup(&backup, b"incorrect-passphrase"),
             Err(VaultError::Crypto(CryptoError::DecryptionFailed))
         ));
 
-        assert_eq!(restored.status(), VaultStatus::Empty,);
+        assert_eq!(restored.status(), VaultStatus::Empty);
 
         Ok(())
     }
@@ -1050,13 +1050,13 @@ mod backup_tests {
         let (mut vault, envelope) = create_vault()?;
 
         assert!(matches!(
-            vault.import_backup(&envelope, PASSPHRASE,),
+            vault.import_backup(&envelope, PASSPHRASE),
             Err(VaultError::AlreadyConfigured)
         ));
 
-        assert_eq!(vault.status(), VaultStatus::Unlocked,);
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
 
-        assert_eq!(vault.export_envelope()?, envelope,);
+        assert_eq!(vault.export_envelope()?, envelope);
 
         Ok(())
     }
@@ -1068,13 +1068,13 @@ mod backup_tests {
         vault.lock();
 
         assert!(matches!(
-            vault.import_backup(&envelope, PASSPHRASE,),
+            vault.import_backup(&envelope, PASSPHRASE),
             Err(VaultError::AlreadyConfigured)
         ));
 
-        assert_eq!(vault.status(), VaultStatus::Locked,);
+        assert_eq!(vault.status(), VaultStatus::Locked);
 
-        assert_eq!(vault.export_envelope()?, envelope,);
+        assert_eq!(vault.export_envelope()?, envelope);
 
         Ok(())
     }
@@ -1114,11 +1114,11 @@ mod backup_tests {
 
         assert_ne!(original, updated);
 
-        assert_eq!(vault.identity(), identity,);
+        assert_eq!(vault.identity(), identity);
 
-        assert_eq!(vault.status(), VaultStatus::Unlocked,);
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
 
-        assert_eq!(vault.export_envelope()?, updated,);
+        assert_eq!(vault.export_envelope()?, updated);
 
         Ok(())
     }
@@ -1133,7 +1133,7 @@ mod backup_tests {
 
         vault.unlock(NEW_PASSPHRASE)?;
 
-        assert_eq!(vault.status(), VaultStatus::Unlocked,);
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
 
         Ok(())
     }
@@ -1151,7 +1151,7 @@ mod backup_tests {
             Err(VaultError::Crypto(CryptoError::DecryptionFailed))
         ));
 
-        assert_eq!(vault.status(), VaultStatus::Locked,);
+        assert_eq!(vault.status(), VaultStatus::Locked);
 
         Ok(())
     }
@@ -1194,9 +1194,9 @@ mod backup_tests {
             Err(VaultError::Crypto(CryptoError::DecryptionFailed))
         ));
 
-        assert_eq!(vault.export_envelope()?, original,);
+        assert_eq!(vault.export_envelope()?, original);
 
-        assert_eq!(vault.status(), VaultStatus::Unlocked,);
+        assert_eq!(vault.status(), VaultStatus::Unlocked);
 
         Ok(())
     }
@@ -1206,11 +1206,11 @@ mod backup_tests {
         let (mut vault, original) = create_vault()?;
 
         assert!(matches!(
-            vault.change_passphrase(PASSPHRASE, b"", &KdfParameters::default(),),
+            vault.change_passphrase(PASSPHRASE, b"", &KdfParameters::default()),
             Err(VaultError::Crypto(CryptoError::EmptyPassphrase))
         ));
 
-        assert_eq!(vault.export_envelope()?, original,);
+        assert_eq!(vault.export_envelope()?, original);
 
         Ok(())
     }
@@ -1220,7 +1220,7 @@ mod backup_tests {
         let mut vault = Vault::new();
 
         assert!(matches!(
-            vault.change_passphrase(PASSPHRASE, NEW_PASSPHRASE, &KdfParameters::default(),),
+            vault.change_passphrase(PASSPHRASE, NEW_PASSPHRASE, &KdfParameters::default()),
             Err(VaultError::NotConfigured)
         ));
     }
@@ -1232,7 +1232,7 @@ mod backup_tests {
         vault.lock();
 
         assert!(matches!(
-            vault.change_passphrase(PASSPHRASE, NEW_PASSPHRASE, &KdfParameters::default(),),
+            vault.change_passphrase(PASSPHRASE, NEW_PASSPHRASE, &KdfParameters::default()),
             Err(VaultError::Locked)
         ));
 
@@ -1253,9 +1253,9 @@ mod backup_tests {
 
         restored.import_backup(&original_backup, PASSPHRASE)?;
 
-        assert_eq!(restored.identity(), identity,);
+        assert_eq!(restored.identity(), identity);
 
-        assert_eq!(restored.status(), VaultStatus::Unlocked,);
+        assert_eq!(restored.status(), VaultStatus::Unlocked);
 
         Ok(())
     }

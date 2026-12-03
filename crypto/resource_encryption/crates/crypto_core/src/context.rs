@@ -224,7 +224,7 @@ mod tests {
 
         let resource = ResourceIdentity::generate(&vault, ResourceType::Chat)?;
 
-        assert_eq!(resource.content_context()?, resource.content_context()?,);
+        assert_eq!(resource.content_context()?, resource.content_context()?);
 
         Ok(())
     }
@@ -235,7 +235,7 @@ mod tests {
 
         let resource = ResourceIdentity::generate(&vault, ResourceType::Chat)?;
 
-        assert_ne!(resource.wrapping_context()?, resource.content_context()?,);
+        assert_ne!(resource.wrapping_context()?, resource.content_context()?);
 
         Ok(())
     }
@@ -251,7 +251,7 @@ mod tests {
             ..chat
         };
 
-        assert_ne!(chat.content_context()?, note.content_context()?,);
+        assert_ne!(chat.content_context()?, note.content_context()?);
 
         Ok(())
     }
@@ -264,7 +264,7 @@ mod tests {
 
         let second = ResourceIdentity::generate(&vault, ResourceType::Chat)?;
 
-        assert_ne!(first.content_context()?, second.content_context()?,);
+        assert_ne!(first.content_context()?, second.content_context()?);
 
         Ok(())
     }
@@ -280,7 +280,7 @@ mod tests {
             ..first
         };
 
-        assert_ne!(first.content_context()?, second.content_context()?,);
+        assert_ne!(first.content_context()?, second.content_context()?);
 
         Ok(())
     }
@@ -376,7 +376,7 @@ mod tests {
 
         assert_eq!(original, restored);
 
-        assert_eq!(original.content_context()?, restored.content_context()?,);
+        assert_eq!(original.content_context()?, restored.content_context()?);
 
         Ok(())
     }

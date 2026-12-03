@@ -108,7 +108,7 @@ mod tests {
         let backup = export_backup(&envelope)?;
 
         assert!(matches!(
-            import_backup(&backup, b"incorrect-passphrase",),
+            import_backup(&backup, b"incorrect-passphrase"),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -290,7 +290,7 @@ mod tests {
         let modified: serde_json::Value =
             serde_json::from_str(&updated.to_json()?).expect("Invalid updated envelope");
 
-        assert_ne!(original["kdf"]["salt"], modified["kdf"]["salt"],);
+        assert_ne!(original["kdf"]["salt"], modified["kdf"]["salt"]);
 
         assert_ne!(
             original["wrapped_key"]["nonce"],
@@ -320,7 +320,7 @@ mod tests {
         let restored_resource = ResourceEnvelope::from_json(&resource_json)?;
 
         assert_eq!(
-            restored_resource.decrypt(&restored_master, &identity,)?,
+            restored_resource.decrypt(&restored_master, &identity)?,
             CONTENT,
         );
 
@@ -357,7 +357,7 @@ mod tests {
         let restored_resource = ResourceEnvelope::from_json(&resource_json)?;
 
         assert_eq!(
-            restored_resource.decrypt(&restored_master, &identity,)?,
+            restored_resource.decrypt(&restored_master, &identity)?,
             CONTENT,
         );
 

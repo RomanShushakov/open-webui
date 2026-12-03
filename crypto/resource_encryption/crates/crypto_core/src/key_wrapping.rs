@@ -168,7 +168,7 @@ mod tests {
         let wrapped = wrap_master_key(&correct, &master, VAULT_CONTEXT)?;
 
         assert!(matches!(
-            unwrap_master_key(&incorrect, &wrapped, VAULT_CONTEXT,),
+            unwrap_master_key(&incorrect, &wrapped, VAULT_CONTEXT),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -184,7 +184,7 @@ mod tests {
         let wrapped = wrap_resource_key(&correct, &resource, RESOURCE_CONTEXT)?;
 
         assert!(matches!(
-            unwrap_resource_key(&incorrect, &wrapped, RESOURCE_CONTEXT,),
+            unwrap_resource_key(&incorrect, &wrapped, RESOURCE_CONTEXT),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -199,7 +199,7 @@ mod tests {
         let wrapped = wrap_resource_key(&master, &resource, RESOURCE_CONTEXT)?;
 
         assert!(matches!(
-            unwrap_resource_key(&master, &wrapped, b"chat:another-resource",),
+            unwrap_resource_key(&master, &wrapped, b"chat:another-resource"),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -216,7 +216,7 @@ mod tests {
         wrapped.encrypted.ciphertext[0] ^= 1;
 
         assert!(matches!(
-            unwrap_resource_key(&master, &wrapped, RESOURCE_CONTEXT,),
+            unwrap_resource_key(&master, &wrapped, RESOURCE_CONTEXT),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -233,7 +233,7 @@ mod tests {
         wrapped.encrypted.ciphertext.pop();
 
         assert!(matches!(
-            unwrap_resource_key(&master, &wrapped, RESOURCE_CONTEXT,),
+            unwrap_resource_key(&master, &wrapped, RESOURCE_CONTEXT),
             Err(CryptoError::InvalidKeyLength)
         ));
 
@@ -249,7 +249,7 @@ mod tests {
 
         for context in [&[][..], oversized.as_slice()] {
             assert!(matches!(
-                wrap_resource_key(&master, &resource, context,),
+                wrap_resource_key(&master, &resource, context),
                 Err(CryptoError::InvalidWrappingContext)
             ));
         }

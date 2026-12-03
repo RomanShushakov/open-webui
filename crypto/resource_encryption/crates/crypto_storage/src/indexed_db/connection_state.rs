@@ -41,7 +41,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn defaults_to_closed() {
-        assert_eq!(ConnectionState::default(), ConnectionState::Closed,);
+        assert_eq!(ConnectionState::default(), ConnectionState::Closed);
     }
 
     #[wasm_bindgen_test]
@@ -81,10 +81,10 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn distinguishes_connection_states() {
-        assert_ne!(ConnectionState::Closed, ConnectionState::Opening,);
+        assert_ne!(ConnectionState::Closed, ConnectionState::Opening);
 
-        assert_ne!(ConnectionState::Opening, ConnectionState::Open,);
+        assert_ne!(ConnectionState::Opening, ConnectionState::Open);
 
-        assert_ne!(ConnectionState::Open, ConnectionState::Closed,);
+        assert_ne!(ConnectionState::Open, ConnectionState::Closed);
     }
 }

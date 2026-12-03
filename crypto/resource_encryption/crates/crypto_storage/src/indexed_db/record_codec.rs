@@ -246,7 +246,7 @@ mod tests {
     }
 
     fn set_field(object: &JsValue, field: &str, value: &JsValue) {
-        assert!(Reflect::set(object, &JsValue::from_str(field), value,).unwrap());
+        assert!(Reflect::set(object, &JsValue::from_str(field), value).unwrap());
     }
 
     fn expect_invalid(value: &JsValue) {
@@ -272,7 +272,7 @@ mod tests {
 
         let keys = Reflect::own_keys(&encoded).unwrap();
 
-        assert_eq!(keys.length() as usize, RECORD_FIELDS.len(),);
+        assert_eq!(keys.length() as usize, RECORD_FIELDS.len());
 
         for field in RECORD_FIELDS {
             assert!(
@@ -362,7 +362,7 @@ mod tests {
 
             let object: &Object = encoded.unchecked_ref();
 
-            assert!(Reflect::delete_property(object, &JsValue::from_str(field),).unwrap());
+            assert!(Reflect::delete_property(object, &JsValue::from_str(field)).unwrap());
 
             expect_invalid(&encoded);
         }
@@ -575,9 +575,7 @@ mod tests {
 
         let symbol = js_sys::Symbol::for_("unexpected");
 
-        assert!(
-            Reflect::set(&encoded, symbol.as_ref(), &JsValue::from_str("unexpected"),).unwrap()
-        );
+        assert!(Reflect::set(&encoded, symbol.as_ref(), &JsValue::from_str("unexpected")).unwrap());
 
         expect_invalid(&encoded);
     }
@@ -589,7 +587,7 @@ mod tests {
 
         let prototype = Object::new();
 
-        assert!(Reflect::set_prototype_of(encoded.unchecked_ref::<Object>(), &prototype,).unwrap());
+        assert!(Reflect::set_prototype_of(encoded.unchecked_ref::<Object>(), &prototype).unwrap());
 
         expect_invalid(&encoded);
     }

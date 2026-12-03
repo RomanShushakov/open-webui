@@ -447,7 +447,7 @@ mod tests {
     fn accepts_valid_master_envelope() {
         let vault_id = Uuid::parse_str(VAULT_ID).unwrap();
 
-        assert!(validate_master_envelope(&make_envelope(), vault_id,).is_ok());
+        assert!(validate_master_envelope(&make_envelope(), vault_id).is_ok());
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
 
     #[test]
     fn rejects_nil_expected_vault_identity() {
-        assert!(validate_master_envelope(&make_envelope(), Uuid::nil(),).is_err());
+        assert!(validate_master_envelope(&make_envelope(), Uuid::nil()).is_err());
     }
 
     #[test]
@@ -485,7 +485,7 @@ mod tests {
         let other_id = Uuid::parse_str(OTHER_VAULT_ID).unwrap();
 
         assert_eq!(
-            validate_master_envelope(&make_envelope(), other_id,),
+            validate_master_envelope(&make_envelope(), other_id),
             Err(StorageError::InvalidArgument(
                 "Master envelope identity mismatch"
             ))
@@ -503,7 +503,7 @@ mod tests {
 
         let vault_id = Uuid::parse_str(VAULT_ID).unwrap();
 
-        assert!(validate_master_envelope(&envelope.to_string(), vault_id,).is_err());
+        assert!(validate_master_envelope(&envelope.to_string(), vault_id).is_err());
     }
 
     #[test]
@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(first.vault_id(), second.vault_id());
         assert_eq!(first.revision(), second.revision());
 
-        assert_ne!(first.generation_id(), second.generation_id(),);
+        assert_ne!(first.generation_id(), second.generation_id());
     }
 
     #[test]
@@ -736,14 +736,14 @@ mod tests {
             TIMESTAMP,
         );
 
-        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT",);
+        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT");
     }
 
     #[test]
     fn rejects_creation_with_nil_vault_identity() {
         let result = VaultRecord::create(ACCOUNT_ID, Uuid::nil(), &make_envelope(), TIMESTAMP);
 
-        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT",);
+        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT");
     }
 
     #[test]
@@ -755,7 +755,7 @@ mod tests {
             TIMESTAMP,
         );
 
-        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT",);
+        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT");
     }
 
     #[test]
@@ -767,7 +767,7 @@ mod tests {
             MAX_SAFE_INTEGER + 1,
         );
 
-        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT",);
+        assert_eq!(result.err().unwrap().code(), "INVALID_ARGUMENT");
     }
 
     #[test]
@@ -776,13 +776,13 @@ mod tests {
 
         let prepared = original.prepare_for_creation().unwrap();
 
-        assert_ne!(original.generation_id(), prepared.generation_id(),);
+        assert_ne!(original.generation_id(), prepared.generation_id());
 
         assert_eq!(original.account_id(), prepared.account_id());
         assert_eq!(original.vault_id(), prepared.vault_id());
         assert_eq!(original.revision(), prepared.revision());
 
-        assert_eq!(original.master_envelope(), prepared.master_envelope(),);
+        assert_eq!(original.master_envelope(), prepared.master_envelope());
 
         assert_eq!(original.created_at(), prepared.created_at());
         assert_eq!(original.updated_at(), prepared.updated_at());
@@ -795,7 +795,7 @@ mod tests {
         let first = original.prepare_for_creation().unwrap();
         let second = original.prepare_for_creation().unwrap();
 
-        assert_ne!(first.generation_id(), second.generation_id(),);
+        assert_ne!(first.generation_id(), second.generation_id());
 
         assert_eq!(first.vault_id(), second.vault_id());
         assert_eq!(first.revision(), second.revision());
@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(updated.account_id(), original.account_id());
         assert_eq!(updated.vault_id(), original.vault_id());
 
-        assert_eq!(updated.generation_id(), original.generation_id(),);
+        assert_eq!(updated.generation_id(), original.generation_id());
 
         assert_eq!(updated.created_at(), TIMESTAMP);
         assert_eq!(updated.updated_at(), TIMESTAMP + 1000);
@@ -857,9 +857,9 @@ mod tests {
 
         assert_eq!(third.revision(), 3);
 
-        assert_eq!(second.generation_id(), original.generation_id(),);
+        assert_eq!(second.generation_id(), original.generation_id());
 
-        assert_eq!(third.generation_id(), original.generation_id(),);
+        assert_eq!(third.generation_id(), original.generation_id());
     }
 
     #[test]
@@ -970,7 +970,7 @@ mod tests {
 
         assert!(
             record
-                .assert_revision(record.vault_id(), record.generation_id(), record.revision(),)
+                .assert_revision(record.vault_id(), record.generation_id(), record.revision())
                 .is_ok()
         );
     }
@@ -1112,7 +1112,7 @@ mod tests {
 
         assert_eq!(
             error,
-            StorageError::InvalidRecord("Invalid serialized vault record size",),
+            StorageError::InvalidRecord("Invalid serialized vault record size"),
         );
     }
 
@@ -1126,7 +1126,7 @@ mod tests {
 
         assert_eq!(
             error,
-            StorageError::InvalidRecord("Invalid serialized vault record size",),
+            StorageError::InvalidRecord("Invalid serialized vault record size"),
         );
     }
 
@@ -1168,7 +1168,7 @@ mod tests {
     fn accepts_serialized_record_with_whitespace() {
         let original = make_record();
 
-        let json = format!(" \n\t{}\n ", original.to_json().unwrap(),);
+        let json = format!(" \n\t{}\n ", original.to_json().unwrap());
 
         let restored = VaultRecord::from_json(&json).unwrap();
 
@@ -1177,7 +1177,7 @@ mod tests {
 
     #[test]
     fn rejects_trailing_serialized_record_data() {
-        let json = format!("{} {{}}", make_record().to_json().unwrap(),);
+        let json = format!("{} {{}}", make_record().to_json().unwrap());
 
         let error = VaultRecord::from_json(&json).err().unwrap();
 
@@ -1255,11 +1255,11 @@ mod tests {
             "created_at",
             "updated_at",
         ] {
-            let duplicate = format!("{{\"{}\":{},{}", field, value[field], &json[1..],);
+            let duplicate = format!("{{\"{}\":{},{}", field, value[field], &json[1..]);
 
             let error = VaultRecord::from_json(&duplicate).err().unwrap();
 
-            assert_eq!(error.code(), "INVALID_RECORD", "Duplicate field: {field}",);
+            assert_eq!(error.code(), "INVALID_RECORD", "Duplicate field: {field}");
         }
     }
 
@@ -1267,7 +1267,7 @@ mod tests {
     fn rejects_conflicting_serialized_schema_versions() {
         let json = make_record().to_json().unwrap();
 
-        let duplicate = format!("{{\"schema_version\":2,{}", &json[1..],);
+        let duplicate = format!("{{\"schema_version\":2,{}", &json[1..]);
 
         let error = VaultRecord::from_json(&duplicate).err().unwrap();
 

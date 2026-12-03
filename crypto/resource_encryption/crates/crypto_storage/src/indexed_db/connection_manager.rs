@@ -375,9 +375,9 @@ mod tests {
     fn creates_closed_connection_manager() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        assert_eq!(manager.database_name(), "test_database",);
+        assert_eq!(manager.database_name(), "test_database");
 
-        assert_eq!(manager.state(), ConnectionState::Closed,);
+        assert_eq!(manager.state(), ConnectionState::Closed);
 
         assert!(!manager.is_open());
     }
@@ -394,7 +394,7 @@ mod tests {
 
         assert!(begin_opening(&manager).is_some());
 
-        assert_eq!(manager.state(), ConnectionState::Opening,);
+        assert_eq!(manager.state(), ConnectionState::Opening);
     }
 
     #[wasm_bindgen_test]
@@ -412,7 +412,7 @@ mod tests {
         begin_opening(&manager).unwrap();
         manager.close();
 
-        assert_eq!(manager.state(), ConnectionState::Closed,);
+        assert_eq!(manager.state(), ConnectionState::Closed);
     }
 
     #[wasm_bindgen_test]
@@ -532,9 +532,9 @@ mod tests {
 
         let expected = Err(StorageError::StorageFailed("Test opening failure"));
 
-        assert_eq!(receive_completion(first).await, expected,);
+        assert_eq!(receive_completion(first).await, expected);
 
-        assert_eq!(receive_completion(second).await, expected,);
+        assert_eq!(receive_completion(second).await, expected);
     }
 
     #[wasm_bindgen_test]
@@ -554,7 +554,7 @@ mod tests {
 
         assert_eq!(
             receive_completion(second).await,
-            Err(StorageError::StorageFailed("Test opening failure",)),
+            Err(StorageError::StorageFailed("Test opening failure")),
         );
     }
 
@@ -576,9 +576,9 @@ mod tests {
 
         assert!(manager.state().is_closed());
 
-        assert_eq!(receive_completion(first).await, expected,);
+        assert_eq!(receive_completion(first).await, expected);
 
-        assert_eq!(receive_completion(second).await, expected,);
+        assert_eq!(receive_completion(second).await, expected);
     }
 
     #[wasm_bindgen_test]
@@ -600,7 +600,7 @@ mod tests {
 
         assert_eq!(
             receive_completion(receiver).await,
-            Err(StorageError::StorageFailed("Test opening failure",)),
+            Err(StorageError::StorageFailed("Test opening failure")),
         );
     }
 

@@ -256,7 +256,7 @@ The database is named resource_encryption by default, with database version 1 an
 
 The Rust model validates canonical identifiers, account ownership, envelope identity, timestamps and revisions. Serialized records are limited to 128 KiB and master envelopes to 16 KiB. Revisions and timestamps are bounded by the JavaScript safe integer range.
 
-Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Advanced concurrent mutation and storage recreation scenarios have been verified in Phase 3A.6.
+Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Advanced concurrent mutation and storage recreation scenarios have been verified in Phase 3A.6; transaction integrity and failure recovery have been verified in Phase 3A.7.
 
 ## Backup and Recovery
 
@@ -356,7 +356,27 @@ Concurrency tests reuse valid encrypted envelope fixtures generated with the def
 
 Tests exercise multiple connections within one execution context, separately in Window and dedicated Worker configurations. Simultaneous access across distinct tabs or workers is not yet verified. Storage recreation from a valid record is not end-to-end cryptographic backup restoration.
 
-The JavaScript storage implementation remains in place until transaction integrity and final migration regression checks are complete (3A.7-3A.8). The worker and application-facing client will remain thin adapters around the Rust implementation.
+### Transaction integrity and failure recovery
+
+Phase 3A.7 adds 11 WASM integration tests and strengthens the existing duplicate-request failure test. No production code, dependencies or production test hooks were added.
+
+| Scenario | Verified behavior |
+|---|---|
+| Malformed records and invalid envelopes | Read, update and removal reject invalid persisted data without modifying it |
+| Unsupported record versions | Future-schema records are rejected and preserved across reopening |
+| Duplicate creation | Existing records, including invalid records, are not overwritten |
+| Corrupted account isolation | Healthy accounts remain usable; test-only repair permits subsequent valid operations |
+| Transaction rollback | Successful creation, update, removal and multiple requests are rolled back after failure |
+| Browser constraint failure | Duplicate requests abort the transaction and preserve prior committed state |
+| Submitted object ownership | IndexedDB add and put preserve submitted snapshots despite subsequent JS object mutation |
+| Retrieved object ownership | Mutating a retrieved object does not affect subsequent reads or persisted data |
+| Overlapping reads | Independent connections observe committed state after success and original state after abort |
+
+Corrupted-record tests use valid encrypted envelope fixtures and raw IndexedDB writes to inject invalid records. Raw record comparisons cover JSON-compatible fixtures. Rollback and ownership tests use lightweight raw records to exercise actual browser transaction semantics independently of cryptographic operations. No automatic repair or deletion of corrupted records is implemented. Structural envelope validation is not cryptographic authentication.
+
+Failure recovery is covered by existing tests for rejected mutations, transaction failures, connection reopening, caller cancellation and subsequent valid operations. Physical storage failures, browser crashes and simultaneous access across distinct execution contexts are not explicitly verified.
+
+The JavaScript storage implementation remains in place until final migration regression checks and consumer migration permit its removal (3A.8). The worker and application-facing client will remain thin adapters around the Rust implementation.
 
 ## Security Model and Limitations
 
@@ -441,6 +461,20 @@ The WASM suite contains 62 connection-related tests, 24 record codec tests, 10 t
 
 Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun. Additional transaction failure injection, cross-context concurrency and application worker integration remain pending.
 
+Phase 3A.7 transaction integrity and failure handling checkpoint on 2026-12-03:
+
+| Test group | Passed | Execution time |
+|---|---:|---:|
+| crypto_core (native) | 128 | 18.77 s |
+| crypto_storage (native) | 98 | 5.00 s |
+| crypto_wasm (native) | 78 | 18.01 s |
+| crypto_storage (Window) | 143 | 18.33 s |
+| crypto_storage (dedicated Worker) | 143 | 18.47 s |
+
+The WASM suite contains 62 connection-related tests, 24 record codec tests, 17 transaction tests and 40 vault storage integration tests. The final regression verifies 447 distinct Rust test cases through 590 successful executions, with no failures or ignored tests. Execution times exclude runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed. Only transaction_tests.rs and vault_storage_tests.rs changed during this implementation checkpoint.
+
+Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun. Cross-context concurrency, physical storage failures, browser crash recovery and application worker integration remain outside this checkpoint's verified scope.
+
 These are development verification results, not an independent security audit. The worker is an execution isolation mechanism, not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits. See the component documentation for details.
 
 ## Development Roadmap
@@ -449,7 +483,7 @@ These are development verification results, not an independent security audit. T
 |---|---|---|
 | 1 | Independent cryptographic core | Implemented and committed |
 | 2 | WASM bindings and worker runtime | Implemented, tested and committed |
-| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management and transactional CRUD and advanced concurrency verified |
+| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management, transactional CRUD, concurrency and transaction integrity verified |
 | 4 | Open WebUI API compatibility investigation | Planned |
 | 5 | Open WebUI key management interface | Planned |
 | 6 | Encrypted chat persistence, ownership API and inference integration | Planned |
@@ -476,10 +510,15 @@ These are development verification results, not an independent security audit. T
 | 3A.6.3 | Concurrent update and removal | Verified |
 | 3A.6.4 | Generation protection and ABA scenarios | Verified |
 | 3A.6.5 | Final native, Window and dedicated Worker regression | Verified |
-| 3A.7 | Transaction integrity and failure handling | Next |
-| 3A.8 | Regression verification and JavaScript storage removal | Pending |
+| 3A.7.1 | Corrupted and unsupported persisted records | Verified |
+| 3A.7.2 | Atomic transaction rollback | Verified |
+| 3A.7.3 | Input ownership and transaction isolation | Verified |
+| 3A.7.4 | Failure recovery and final native, Window and dedicated Worker regression | Verified |
+| 3A.8 | Regression verification and JavaScript storage removal | Next |
 | 3B | Persistent vault lifecycle | Pending |
-| 3C | Compact browser SDK distribution | Pending |
+| 3C | Compact browser SDK distribution as an npm package without runtime npm dependencies | Pending |
 | Phase 3 final | Regression and architecture documentation (architecture.md and editable SVG diagrams) | Pending |
+
+Phase 3C will package the compiled WASM, generated bindings, minimal JavaScript adapters and TypeScript declarations. The consumer must not require a Rust toolchain or external npm runtime dependencies. Verify npm pack, installation in a clean consumer, WASM and Worker asset resolution, and production build compatibility. Packaging is planned, not yet implemented.
 
 Before inference integration, verify temporary chat handling, plaintext response buffers, logs, caches, files and other persistence paths. Remote inference still requires plaintext unless a separate confidential inference architecture is introduced.

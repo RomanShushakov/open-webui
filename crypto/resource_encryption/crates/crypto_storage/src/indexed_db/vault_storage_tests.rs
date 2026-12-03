@@ -11,6 +11,7 @@ use crypto_core::{
     key_manager::MasterKey,
 };
 use uuid::Uuid;
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::IdbTransactionMode;
 
@@ -1293,7 +1294,7 @@ async fn generation_stale_connection_after_restoration() {
 
     // A previously valid update must now be rejected.
     assert!(matches!(
-        update_from_record(&second, &stale, &envelope, TIMESTAMP + 1000,).await,
+        update_from_record(&second, &stale, &envelope, TIMESTAMP + 1000).await,
         Err(StorageError::VaultConflict)
     ));
 
@@ -1406,4 +1407,290 @@ async fn generation_concurrent_stale_and_current_mutations() {
 
     second.close();
     cleanup(first).await;
+}
+
+/// Persist an unvalidated record for storage integrity testing.
+async fn put_raw_record(manager: &ConnectionManager, json: &str) {
+    let value = js_sys::JSON::parse(json).unwrap();
+
+    execute_transaction(
+        manager,
+        IdbTransactionMode::Readwrite,
+        move |store, state| {
+            let request = store
+                .put(&value)
+                .map_err(|error| map_transaction_error(&error))?;
+
+            on_request_success(request, state, |_, state| {
+                state.set_result(());
+                Ok(())
+            })
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Retrieve an unvalidated persisted record.
+async fn get_raw_record(
+    manager: &ConnectionManager,
+    account_id: &str,
+) -> Option<serde_json::Value> {
+    let account_id = account_id.to_owned();
+
+    execute_transaction(
+        manager,
+        IdbTransactionMode::Readonly,
+        move |store, state| {
+            let request = store
+                .get(&JsValue::from_str(&account_id))
+                .map_err(|error| map_transaction_error(&error))?;
+
+            on_request_success(request, state, |value, state| {
+                let record = if value.is_undefined() {
+                    None
+                } else {
+                    let json = js_sys::JSON::stringify(&value)
+                        .unwrap()
+                        .as_string()
+                        .unwrap();
+
+                    Some(serde_json::from_str(&json).unwrap())
+                };
+
+                state.set_result(record);
+                Ok(())
+            })
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Open an independent connection for raw storage operations.
+async fn open_raw_connection(storage: &VaultStorage) -> ConnectionManager {
+    let manager = ConnectionManager::new(storage.database_name()).unwrap();
+
+    manager.open().await.unwrap();
+
+    manager
+}
+
+/// Verify that an invalid persisted record cannot be modified
+/// through the public vault storage interface.
+async fn assert_rejected_record(
+    storage: &VaultStorage,
+    manager: &ConnectionManager,
+    record: &VaultRecord,
+    expected_error: &str,
+) {
+    let account_id = record.account_id();
+
+    let original = get_raw_record(manager, account_id)
+        .await
+        .expect("Expected persisted invalid record");
+
+    // Reading must report the validation failure.
+    let error = storage
+        .get(account_id)
+        .await
+        .err()
+        .expect("Expected record validation failure");
+
+    assert_eq!(error.code(), expected_error);
+
+    assert_eq!(
+        get_raw_record(manager, account_id).await,
+        Some(original.clone())
+    );
+
+    // Creation must not overwrite an existing invalid record.
+    assert!(matches!(
+        storage.create(record).await,
+        Err(StorageError::VaultAlreadyExists)
+    ));
+
+    assert_eq!(
+        get_raw_record(manager, account_id).await,
+        Some(original.clone())
+    );
+
+    // Updating must validate the current persisted record first.
+    let error = update_from_record(storage, record, record.master_envelope(), TIMESTAMP + 1000)
+        .await
+        .err()
+        .expect("Expected update validation failure");
+
+    assert_eq!(error.code(), expected_error);
+
+    assert_eq!(
+        get_raw_record(manager, account_id).await,
+        Some(original.clone())
+    );
+
+    // Removal must also validate the current persisted record.
+    let error = remove_from_record(storage, record)
+        .await
+        .expect_err("Expected removal validation failure");
+
+    assert_eq!(error.code(), expected_error);
+
+    assert_eq!(get_raw_record(manager, account_id).await, Some(original));
+
+    assert!(storage.is_open());
+}
+
+#[wasm_bindgen_test]
+async fn integrity_rejects_malformed_persisted_record() {
+    let storage = open_storage().await;
+    let manager = open_raw_connection(&storage).await;
+
+    let original = storage.create(&make_record("account")).await.unwrap();
+
+    let malformed = serde_json::json!({
+        "account_id": original.account_id(),
+        "schema_version": crate::schema::RECORD_SCHEMA_VERSION,
+    });
+
+    put_raw_record(&manager, &malformed.to_string()).await;
+
+    assert_rejected_record(&storage, &manager, &original, "INVALID_RECORD").await;
+
+    manager.close();
+    cleanup(storage).await;
+}
+
+#[wasm_bindgen_test]
+async fn integrity_rejects_unsupported_persisted_schema() {
+    let storage = open_storage().await;
+    let manager = open_raw_connection(&storage).await;
+
+    let original = storage.create(&make_record("account")).await.unwrap();
+
+    let mut unsupported: serde_json::Value =
+        serde_json::from_str(&original.to_json().unwrap()).unwrap();
+
+    unsupported["schema_version"] = serde_json::json!(crate::schema::RECORD_SCHEMA_VERSION + 1);
+
+    unsupported["future_metadata"] = serde_json::json!({
+        "format": "future-format",
+        "enabled": true,
+    });
+
+    put_raw_record(&manager, &unsupported.to_string()).await;
+
+    assert_rejected_record(&storage, &manager, &original, "UNSUPPORTED_SCHEMA").await;
+
+    // Unsupported records must remain unchanged after reopening.
+    storage.close();
+    storage.open().await.unwrap();
+
+    assert!(matches!(
+        storage.get("account").await,
+        Err(StorageError::UnsupportedSchema(_))
+    ));
+
+    assert_eq!(get_raw_record(&manager, "account").await, Some(unsupported));
+
+    manager.close();
+    cleanup(storage).await;
+}
+
+#[wasm_bindgen_test]
+async fn integrity_rejects_invalid_persisted_envelope() {
+    let storage = open_storage().await;
+    let manager = open_raw_connection(&storage).await;
+
+    let original = storage.create(&make_record("account")).await.unwrap();
+
+    let mut corrupted: serde_json::Value =
+        serde_json::from_str(&original.to_json().unwrap()).unwrap();
+
+    corrupted["master_envelope"] = serde_json::json!("{}");
+
+    put_raw_record(&manager, &corrupted.to_string()).await;
+
+    assert_rejected_record(&storage, &manager, &original, "INVALID_RECORD").await;
+
+    manager.close();
+    cleanup(storage).await;
+}
+
+#[wasm_bindgen_test]
+async fn integrity_isolates_corrupted_accounts() {
+    let storage = open_storage().await;
+    let manager = open_raw_connection(&storage).await;
+
+    let corrupted = storage.create(&make_record("corrupted")).await.unwrap();
+
+    let healthy = storage.create(&make_record("healthy")).await.unwrap();
+
+    let mut invalid: serde_json::Value =
+        serde_json::from_str(&corrupted.to_json().unwrap()).unwrap();
+
+    invalid["revision"] = serde_json::json!(0);
+
+    put_raw_record(&manager, &invalid.to_string()).await;
+
+    assert_rejected_record(&storage, &manager, &corrupted, "INVALID_RECORD").await;
+
+    // An unrelated account must remain accessible.
+    assert!(storage.get("healthy").await.unwrap() == Some(healthy.clone()));
+
+    // Updating an unrelated account must remain possible.
+    let updated = update_from_record(
+        &storage,
+        &healthy,
+        healthy.master_envelope(),
+        TIMESTAMP + 1000,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        updated
+            == healthy
+                .revise(healthy.master_envelope(), TIMESTAMP + 1000)
+                .unwrap()
+    );
+
+    // Creation and removal must remain operational.
+    let created = storage.create(&make_record("recovery")).await.unwrap();
+
+    assert!(storage.get("recovery").await.unwrap() == Some(created.clone()));
+
+    remove_from_record(&storage, &created).await.unwrap();
+
+    assert!(storage.get("recovery").await.unwrap().is_none());
+
+    // Successful transactions must not affect the corrupted account.
+    assert_eq!(get_raw_record(&manager, "corrupted").await, Some(invalid));
+
+    // Verify that a repaired record can be accessed again.
+    put_raw_record(&manager, &corrupted.to_json().unwrap()).await;
+
+    assert!(storage.get("corrupted").await.unwrap() == Some(corrupted.clone()));
+
+    let recovered = update_from_record(
+        &storage,
+        &corrupted,
+        corrupted.master_envelope(),
+        TIMESTAMP + 2000,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        recovered
+            == corrupted
+                .revise(corrupted.master_envelope(), TIMESTAMP + 2000)
+                .unwrap()
+    );
+
+    assert!(storage.get("corrupted").await.unwrap() == Some(recovered));
+
+    assert!(storage.get("healthy").await.unwrap() == Some(updated));
+
+    manager.close();
+    cleanup(storage).await;
 }

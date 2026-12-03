@@ -262,17 +262,17 @@ mod tests {
 
     #[test]
     fn maps_empty_status() {
-        assert_eq!(status_name(VaultStatus::Empty), "empty",);
+        assert_eq!(status_name(VaultStatus::Empty), "empty");
     }
 
     #[test]
     fn maps_locked_status() {
-        assert_eq!(status_name(VaultStatus::Locked), "locked",);
+        assert_eq!(status_name(VaultStatus::Locked), "locked");
     }
 
     #[test]
     fn maps_unlocked_status() {
-        assert_eq!(status_name(VaultStatus::Unlocked), "unlocked",);
+        assert_eq!(status_name(VaultStatus::Unlocked), "unlocked");
     }
 
     #[test]

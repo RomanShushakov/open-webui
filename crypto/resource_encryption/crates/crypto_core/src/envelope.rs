@@ -457,7 +457,7 @@ mod tests {
         let envelope = create_envelope()?;
 
         assert!(matches!(
-            envelope.unlock(&envelope.identity(), b"incorrect-passphrase",),
+            envelope.unlock(&envelope.identity(), b"incorrect-passphrase"),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -540,7 +540,7 @@ mod tests {
         envelope.kdf.time_cost += 1;
 
         assert!(matches!(
-            envelope.unlock(&envelope.identity(), PASSPHRASE,),
+            envelope.unlock(&envelope.identity(), PASSPHRASE),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -558,7 +558,7 @@ mod tests {
         envelope.kdf.salt = encode(&salt);
 
         assert!(matches!(
-            envelope.unlock(&envelope.identity(), PASSPHRASE,),
+            envelope.unlock(&envelope.identity(), PASSPHRASE),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -576,7 +576,7 @@ mod tests {
         envelope.wrapped_key = WrappedKeyEnvelope::from_encrypted(&encrypted);
 
         assert!(matches!(
-            envelope.unlock(&envelope.identity(), PASSPHRASE,),
+            envelope.unlock(&envelope.identity(), PASSPHRASE),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -606,7 +606,7 @@ mod tests {
         let envelope = create_envelope()?;
         let json = envelope.to_json()?;
 
-        let modified = format!("{{\"unexpected\":true,{}", &json[1..],);
+        let modified = format!("{{\"unexpected\":true,{}", &json[1..]);
 
         assert!(matches!(
             MasterKeyEnvelope::from_json(&modified),
@@ -637,7 +637,7 @@ mod tests {
         envelope.identity = VaultIdentity::generate()?;
 
         assert!(matches!(
-            envelope.unlock(&envelope.identity(), PASSPHRASE,),
+            envelope.unlock(&envelope.identity(), PASSPHRASE),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -721,7 +721,7 @@ mod resource_tests {
 
         let envelope = ResourceEnvelope::create(&master, &identity, &content)?;
 
-        assert_eq!(envelope.decrypt(&master, &identity)?, content,);
+        assert_eq!(envelope.decrypt(&master, &identity)?, content);
 
         Ok(())
     }
@@ -909,7 +909,7 @@ mod resource_tests {
         let content = vec![0u8; MAX_RESOURCE_CONTENT_SIZE + 1];
 
         assert!(matches!(
-            ResourceEnvelope::create(&master, &identity, &content,),
+            ResourceEnvelope::create(&master, &identity, &content),
             Err(CryptoError::ResourceSizeLimitExceeded)
         ));
 
@@ -940,7 +940,7 @@ mod resource_tests {
 
         let json = envelope.to_json()?;
 
-        let modified = format!("{{\"unexpected\":true,{}", &json[1..],);
+        let modified = format!("{{\"unexpected\":true,{}", &json[1..]);
 
         assert!(matches!(
             ResourceEnvelope::from_json(&modified),
@@ -963,7 +963,7 @@ mod resource_tests {
             b"Updated confidential content",
         );
 
-        assert_eq!(envelope.decrypt(&master, &identity)?, CONTENT,);
+        assert_eq!(envelope.decrypt(&master, &identity)?, CONTENT);
 
         Ok(())
     }
@@ -1000,7 +1000,7 @@ mod resource_tests {
         let incorrect = MasterKey::generate()?;
 
         assert!(matches!(
-            envelope.update(&incorrect, &identity, b"Updated content",),
+            envelope.update(&incorrect, &identity, b"Updated content"),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -1018,7 +1018,7 @@ mod resource_tests {
         envelope.content = EncryptedContentEnvelope::from_encrypted(&encrypted);
 
         assert!(matches!(
-            envelope.update(&master, &identity, b"Updated content",),
+            envelope.update(&master, &identity, b"Updated content"),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -1098,7 +1098,7 @@ mod resource_tests {
         envelope.identity.vault_id = crate::context::generate_id()?;
 
         assert!(matches!(
-            envelope.decrypt(&master, &envelope.identity(),),
+            envelope.decrypt(&master, &envelope.identity()),
             Err(CryptoError::DecryptionFailed)
         ));
 
@@ -1132,11 +1132,11 @@ mod resource_tests {
 
         let updated = original.update(&master, &identity, b"Updated content")?;
 
-        assert_eq!(updated.decrypt(&master, &identity)?, b"Updated content",);
+        assert_eq!(updated.decrypt(&master, &identity)?, b"Updated content");
 
         // V1 does not provide rollback protection.
         // A complete previous envelope remains valid.
-        assert_eq!(original.decrypt(&master, &identity)?, CONTENT,);
+        assert_eq!(original.decrypt(&master, &identity)?, CONTENT);
 
         Ok(())
     }
