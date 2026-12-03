@@ -9,13 +9,13 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
-use web_sys::{EventTarget, IdbTransactionMode};
+use web_sys::{EventTarget, IdbDatabase, IdbObjectStoreParameters, IdbTransactionMode};
 
 use crate::{
     error::{StorageError, StorageResult},
-    schema::{DATABASE_VERSION, VAULT_STORE_NAME},
+    schema::{DATABASE_VERSION, VAULT_STORE_KEY_PATH, VAULT_STORE_NAME},
 };
 
 use super::{
@@ -577,5 +577,156 @@ async fn invalidates_connection_on_close_event() {
 
     drop(database);
 
+    delete_database(&name).await.unwrap();
+}
+
+/// Open a raw database without applying the production schema policy.
+async fn open_raw_database(
+    name: &str,
+    version: u32,
+    store_schema: Option<(&str, bool)>,
+) -> IdbDatabase {
+    let request = indexed_db_factory()
+        .unwrap()
+        .open_with_u32(name, version)
+        .unwrap();
+    let target: &EventTarget = request.unchecked_ref();
+    let (completion, receiver) = Completion::new();
+
+    let upgrade = {
+        let request = request.clone();
+        let store_schema = store_schema.map(|(key, auto)| (key.to_owned(), auto));
+        EventListener::new(target, "upgradeneeded", move |_| {
+            if let Some((key, auto)) = &store_schema {
+                let database = request.result().unwrap().dyn_into::<IdbDatabase>().unwrap();
+                let parameters = IdbObjectStoreParameters::new();
+                parameters.set_key_path(&JsValue::from_str(key));
+                parameters.set_auto_increment(*auto);
+                database
+                    .create_object_store_with_optional_parameters(VAULT_STORE_NAME, &parameters)
+                    .unwrap();
+            }
+        })
+        .unwrap()
+    };
+    let success = {
+        let request = request.clone();
+        let completion = completion.clone();
+        EventListener::new(target, "success", move |_| {
+            let database = request.result().unwrap().dyn_into::<IdbDatabase>().unwrap();
+            if let Err(Ok(database)) = completion.complete(Ok(database)) {
+                database.close();
+            }
+        })
+        .unwrap()
+    };
+    let error = {
+        let completion = completion.clone();
+        EventListener::new(target, "error", move |_| {
+            let _ = completion.complete(Err(StorageError::StorageFailed(
+                "Raw database opening failed",
+            )));
+        })
+        .unwrap()
+    };
+    let blocked = {
+        let completion = completion.clone();
+        EventListener::new(target, "blocked", move |_| {
+            let _ = completion.complete(Err(StorageError::StorageBlocked(
+                "Raw database opening blocked",
+            )));
+        })
+        .unwrap()
+    };
+    drop(completion);
+    let result = receive_completion(receiver).await;
+    drop((upgrade, success, error, blocked));
+    result.unwrap()
+}
+
+#[wasm_bindgen_test]
+async fn rejects_unsupported_database_version() {
+    let name = temporary_database_name();
+    let raw = open_raw_database(
+        &name,
+        DATABASE_VERSION + 1,
+        Some((VAULT_STORE_KEY_PATH, false)),
+    )
+    .await;
+    raw.close();
+    let manager = ConnectionManager::new(&name).unwrap();
+    assert!(matches!(
+        manager.open().await,
+        Err(StorageError::UnsupportedSchema(_))
+    ));
+    assert!(manager.state().is_closed());
+    let raw = open_raw_database(&name, DATABASE_VERSION + 1, None).await;
+    assert_eq!(raw.version(), f64::from(DATABASE_VERSION + 1));
+    assert!(raw.object_store_names().contains(VAULT_STORE_NAME));
+    raw.close();
+    delete_database(&name).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn rejects_unsupported_object_store_schema() {
+    for schema in [
+        None,
+        Some(("wrong_key", false)),
+        Some((VAULT_STORE_KEY_PATH, true)),
+    ] {
+        let name = temporary_database_name();
+        let raw = open_raw_database(&name, DATABASE_VERSION, schema).await;
+        raw.close();
+        let manager = ConnectionManager::new(&name).unwrap();
+        assert!(matches!(
+            manager.open().await,
+            Err(StorageError::UnsupportedSchema(_))
+        ));
+        assert!(manager.state().is_closed());
+        let raw = open_raw_database(&name, DATABASE_VERSION, None).await;
+        assert_eq!(
+            raw.object_store_names().contains(VAULT_STORE_NAME),
+            schema.is_some()
+        );
+        if let Some((key, auto)) = schema {
+            let transaction = raw
+                .transaction_with_str_and_mode(VAULT_STORE_NAME, IdbTransactionMode::Readonly)
+                .unwrap();
+            let store = transaction.object_store(VAULT_STORE_NAME).unwrap();
+            assert_eq!(store.key_path().unwrap().as_string().as_deref(), Some(key));
+            assert_eq!(store.auto_increment(), auto);
+        }
+        raw.close();
+        delete_database(&name).await.unwrap();
+    }
+}
+
+#[wasm_bindgen_test]
+async fn invalidates_connection_on_version_upgrade() {
+    let name = temporary_database_name();
+    let manager = ConnectionManager::new(&name).unwrap();
+    manager.open().await.unwrap();
+    let previous = manager
+        .with_database(|database| Ok(database.as_database().clone()))
+        .unwrap();
+    let raw = open_raw_database(&name, DATABASE_VERSION + 1, None).await;
+    assert_eq!(raw.version(), f64::from(DATABASE_VERSION + 1));
+    assert!(manager.state().is_closed());
+    assert!(matches!(
+        manager.with_database(|_| Ok(())),
+        Err(StorageError::StorageNotOpen(_))
+    ));
+    assert!(
+        previous
+            .transaction_with_str_and_mode(VAULT_STORE_NAME, IdbTransactionMode::Readonly)
+            .is_err()
+    );
+    raw.close();
+    assert!(matches!(
+        manager.open().await,
+        Err(StorageError::UnsupportedSchema(_))
+    ));
+    assert!(manager.state().is_closed());
+    manager.close();
     delete_database(&name).await.unwrap();
 }

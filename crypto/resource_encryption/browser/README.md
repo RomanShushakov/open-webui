@@ -96,4 +96,4 @@ The operation timer starts at submission after readiness and includes worker que
 
 Create a new client after termination or failure. Load the last preserved master envelope, unlock with the passphrase and decrypt preserved resource envelopes. Persist returned envelopes explicitly; the runtime does not write IndexedDB or server storage. Preserve the previous committed revision until replacement succeeds. Interrupted updates can be resubmitted explicitly after recovery. Passphrase changes require preserving the replacement master envelope; old backups are not revoked.
 
-A worker isolates execution from the main thread, not from malicious same-origin code. Multi-tab coordination, production artifact packaging, storage transactions and Open WebUI integration are pending. See [verification](../tests/README.md).
+A worker isolates execution from the main thread, not from malicious same-origin code. Transactional IndexedDB persistence is implemented independently in crypto_storage. Integration with the vault runtime, multi-tab coordination, production artifact packaging and Open WebUI integration are pending. See [verification](../tests/README.md).

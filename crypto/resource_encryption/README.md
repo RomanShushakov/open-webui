@@ -24,8 +24,8 @@ resource_encryption/
         crypto_core/        # Cryptographic primitives and envelopes
         crypto_storage/     # Vault records and IndexedDB persistence
         crypto_wasm/        # Vault state and WASM bindings
-    browser/                # Protocol, worker, client and existing JS storage
-    tests/                  # Browser, protocol and storage tests
+    browser/                # Protocol, worker and client
+    tests/                  # Browser and worker protocol tests
     target/                 # Generated artifacts (ignored)
 ```
 
@@ -84,7 +84,7 @@ Owns the in-memory vault state and exposes the synchronous browser-compatible WA
 
 ### browser
 
-Provides a dedicated module worker and asynchronous application-facing client. The existing JavaScript IndexedDB storage implementation remains available under browser/storage/ until the Rust replacement is verified. See [browser runtime](browser/README.md).
+Provides a dedicated module worker and asynchronous application-facing client. See [browser runtime](browser/README.md).
 
 ## Cryptographic Design
 
@@ -256,7 +256,7 @@ The database is named resource_encryption by default, with database version 1 an
 
 The Rust model validates canonical identifiers, account ownership, envelope identity, timestamps and revisions. Serialized records are limited to 128 KiB and master envelopes to 16 KiB. Revisions and timestamps are bounded by the JavaScript safe integer range.
 
-Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Advanced concurrent mutation and storage recreation scenarios have been verified in Phase 3A.6; transaction integrity and failure recovery have been verified in Phase 3A.7.
+Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Concurrent mutations, storage recreation, transaction integrity and failure recovery have been verified.
 
 ## Backup and Recovery
 
@@ -279,29 +279,28 @@ A master key backup does not contain encrypted resource content. Resource envelo
 Application (future Open WebUI integration)
     |
     +-- ResourceEncryptionClient
-    |       |
     |       +-- Versioned worker protocol
-    |               |
     |               +-- Dedicated Web Worker
-    |                       |
     |                       +-- crypto_wasm (vault state)
-    |                               |
     |                               +-- crypto_core
     |
-    +-- IndexedDB (existing JavaScript vault storage)
-    |
     +-- Backend API (planned: encrypted resource envelopes)
+
+Independent persistence layer (verified separately)
+    crypto_storage
+        +-- crypto_core
+        +-- IndexedDB (WASM browser APIs)
 ```
 
-The worker owns the WASM instance and unlocked vault. The application owns the encrypted envelopes and is responsible for preserving them. A new worker starts empty; it can load a preserved master envelope and unlock it with the passphrase. No automatic retry or integrated persistent vault lifecycle is implemented. Both the existing JavaScript storage layer and the independent Rust storage layer can persist encrypted master envelopes. Neither is yet integrated with the worker vault lifecycle.
+The worker owns the WASM instance and unlocked vault. The application currently owns and preserves encrypted envelopes. A new worker starts empty and can load a preserved master envelope and unlock it with the passphrase. Automatic retries and integrated persistent vault lifecycle are not implemented.
 
 The asynchronous client validates requests and responses, bounds outstanding inputs, transfers dedicated binary copies and terminates on fatal failures. The worker executes operations sequentially. Browser execution and recovery have been tested independently of Open WebUI.
 
-The future backend must enforce authenticated resource ownership. The browser storage layer must support transactional envelope replacement, reload recovery and multi-tab coordination.
+The future backend must enforce authenticated resource ownership.
 
-### Rust storage migration
+### Rust storage architecture
 
-The target dependency direction is crypto_wasm -> crypto_storage -> crypto_core, with crypto_wasm also using crypto_core directly. The Rust storage crate is not yet integrated into the WASM vault API. The existing JavaScript storage remains in place during migration.
+The planned integration adds a dependency from crypto_wasm to crypto_storage; both crates use crypto_core. The storage crate currently provides independently verified transactional IndexedDB persistence. Phase 3B will connect it to the vault runtime and address reload recovery and multi-tab coordination.
 
 The connection manager owns a validated database connection and exposes Closed, Opening and Open states. Concurrent opening callers share one background operation and receive independent completion results. Dropping an individual caller does not cancel the shared opening. Opening identities prevent obsolete results from modifying newer connection states.
 
@@ -320,7 +319,7 @@ Known connection limitations:
 
 ### Transactional vault persistence
 
-VaultStorage exposes new, open, close, state, is_open, database_name, get, create, update and remove. The database name is supplied explicitly to the Rust constructor. The record codec preserves the existing IndexedDB object representation and validates retrieved records before use. Unsupported record versions and malformed records are rejected; structural validation does not authenticate the encrypted master envelope with a passphrase.
+VaultStorage exposes new, open, close, state, is_open, database_name, get, create, update and remove. The database name is supplied explicitly to the Rust constructor. The record codec encodes and decodes the IndexedDB object representation and validates retrieved records before use. Unsupported record versions and malformed records are rejected; structural validation does not authenticate the encrypted master envelope with a passphrase.
 
 | Operation | Transaction behavior |
 |---|---|
@@ -335,7 +334,7 @@ Dropping an unpolled operation does not submit a transaction. Dropping a caller 
 
 ### Concurrency and generation protection
 
-Phase 3A.6 adds 16 integration tests using independent IndexedDB connections. Concurrent operations are submitted before yielding to the browser; overlapping read-write transactions are serialized by IndexedDB.
+Concurrency and generation tests use independent IndexedDB connections. Concurrent operations are submitted before yielding to the browser; overlapping read-write transactions are serialized by IndexedDB.
 
 | Scenario | Verified behavior |
 |---|---|
@@ -352,13 +351,13 @@ Phase 3A.6 adds 16 integration tests using independent IndexedDB connections. Co
 
 Generation checks prevent the ABA scenario in which a deleted vault is recreated with the same vault_id and revision. The generation identifier distinguishes local installations; it is not cryptographic rollback protection. Repeated creation tests check observed generation uniqueness, not mathematical uniqueness.
 
-Concurrency tests reuse valid encrypted envelope fixtures generated with the default KDF parameters to reduce repeated Argon2id work. The retry test verifies storage-level conflict recovery using a valid replacement envelope; cryptographic recovery from the winning envelope remains part of Phase 3B. No production code or dependency changes were needed.
+Concurrency tests reuse valid encrypted envelope fixtures generated with the default KDF parameters to reduce repeated Argon2id work. The retry test verifies storage-level conflict recovery using a valid replacement envelope; cryptographic recovery from the winning envelope remains part of Phase 3B. 
 
 Tests exercise multiple connections within one execution context, separately in Window and dedicated Worker configurations. Simultaneous access across distinct tabs or workers is not yet verified. Storage recreation from a valid record is not end-to-end cryptographic backup restoration.
 
 ### Transaction integrity and failure recovery
 
-Phase 3A.7 adds 11 WASM integration tests and strengthens the existing duplicate-request failure test. No production code, dependencies or production test hooks were added.
+Integration tests exercise invalid persisted records, rollback, object ownership and transaction isolation.
 
 | Scenario | Verified behavior |
 |---|---|
@@ -376,7 +375,7 @@ Corrupted-record tests use valid encrypted envelope fixtures and raw IndexedDB w
 
 Failure recovery is covered by existing tests for rejected mutations, transaction failures, connection reopening, caller cancellation and subsequent valid operations. Physical storage failures, browser crashes and simultaneous access across distinct execution contexts are not explicitly verified.
 
-The JavaScript storage implementation remains in place until final migration regression checks and consumer migration permit its removal (3A.8). The worker and application-facing client will remain thin adapters around the Rust implementation.
+The storage suite also verifies rejection of unsupported database versions and incompatible object store schemas, external version upgrade invalidation, and stale mutation rejection after replacement with a different cryptographic vault identity.
 
 ## Security Model and Limitations
 
@@ -405,77 +404,22 @@ The independent workspace uses Rust 1.100.1, edition 2024, wasm32-unknown-unknow
 
 ## Verification Status
 
-Phase 1 and Phase 2 implementation verified locally on 2026-12-02:
-
-- 128 crypto_core and 78 crypto_wasm native unit tests passed.
-- 34 JavaScript protocol tests passed.
-- Direct WASM browser suite and eight worker browser suites passed.
-- Native Clippy, WASM compatibility check and release build passed.
-
-Phase 3A.4 connection management checkpoint on 2026-12-03:
+Latest reported local verification as of 2026-12-03:
 
 | Test group | Passed | Verification |
 |---|---:|---|
-| crypto_core | 128 | Native execution |
-| crypto_wasm | 78 | Native execution |
-| crypto_storage errors, schema and records | 98 | Native execution |
-| Rust opening operation state | 6 | Window and dedicated Worker |
-| Rust connection state | 6 | Window and dedicated Worker |
-| Rust connection manager | 27 | Window and dedicated Worker |
-| Rust opening waiters | 10 | Window and dedicated Worker |
-| Rust IndexedDB integration | 13 | Window and dedicated Worker |
-| JavaScript storage schema | 35 | Earlier checkpoint |
-| JavaScript IndexedDB storage | 27 | Earlier checkpoint |
+| crypto_core | 128 | Native, Phase 3A.7 |
+| crypto_storage | 98 | Native, Phase 3A.7 |
+| crypto_wasm | 78 | Native, Phase 3A.7 |
+| crypto_storage WASM | 147 | Latest compatibility run, 20.39 s |
+| crypto_storage WASM | 143 | Dedicated Worker, Phase 3A.7 |
+| Worker protocol | 34 | Phase 2 |
 
-The final Rust regression passed 304 native tests and 62 WASM tests in each execution configuration: 366 distinct test cases and 428 successful test executions. The native suites completed in 19.09 s (core), 5.24 s (storage) and 19.34 s (WASM runtime). The dedicated Worker and Window suites completed in 0.75 s and 0.73 s respectively, excluding runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed.
+The current Rust test inventory contains 451 distinct cases: 304 native and 147 WASM. The latest WASM run includes 65 connection-related tests, 24 record codec tests, 17 transaction tests and 41 vault storage integration tests. All 147 passed without failures or ignored tests. Formatting, strict WASM Clippy and Git diff checks passed before cleanup. The final post-cleanup regression, including both WASM execution modes, native tests, release build and browser runtime suites, remains pending.
 
-The two WASM execution modes are identified by the reported test configuration changes; the runner output itself does not distinguish them. JavaScript results and earlier release build results are historical, not part of this fresh regression.
+Verified storage test environment: Ubuntu 24.04.5 LTS (x86_64), Firefox 161.0.1, GeckoDriver 0.37.1 and wasm-bindgen-test-runner 0.2.130. Set WASM_BINDGEN_TEST_TIMEOUT=120 for the complete suite. The runner does not explicitly identify Window versus Worker mode; verify the test configuration for each run.
 
-Verified browser test environment: Ubuntu 24.04.5 LTS (x86_64), Firefox 161.0.1, GeckoDriver 0.37.1 and wasm-bindgen-test-runner 0.2.130. Integration coverage includes schema creation, connection reuse, concurrent opening, caller cancellation, abandoned requests, blocked upgrades, external deletion, reopening and synthetic unexpected closure.
-
-Phase 3A.5 transactional CRUD checkpoint on 2026-12-03:
-
-| Test group | Passed | Execution time |
-|---|---:|---:|
-| crypto_core (native) | 128 | 18.20 s |
-| crypto_storage (native) | 98 | 5.37 s |
-| crypto_wasm (native) | 78 | 18.63 s |
-| crypto_storage (Window) | 116 | 8.81 s |
-| crypto_storage (dedicated Worker) | 116 | 8.69 s |
-
-The WASM suite contains the previous 62 connection tests, 24 record codec tests, 10 transaction integration tests and 20 vault storage integration tests. The checkpoint adds 54 WASM tests and verifies 420 distinct Rust test cases through 536 successful executions, with no failures. Execution times exclude runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed. No dependencies were added in this phase.
-
-Coverage includes record conversion, malformed and unsupported records, duplicate creation, account isolation, persistence across reopening, envelope replacement, removal, stale identity/generation/revision rejection, monotonic timestamps, transaction rollback and caller cancellation. Advanced concurrent mutations and restoration, additional failure injection and application worker integration remain pending. Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun at this checkpoint.
-
-Phase 3A.6 concurrency and generation protection checkpoint on 2026-12-03:
-
-| Test group | Passed | Execution time |
-|---|---:|---:|
-| crypto_core (native) | 128 | 18.36 s |
-| crypto_storage (native) | 98 | 5.25 s |
-| crypto_wasm (native) | 78 | 18.06 s |
-| crypto_storage (Window) | 132 | 17.31 s |
-| crypto_storage (dedicated Worker) | 132 | 17.61 s |
-
-The WASM suite contains 62 connection-related tests, 24 record codec tests, 10 transaction tests and 36 vault storage integration tests, including 16 new concurrency and generation tests. The final regression verifies 436 distinct Rust test cases through 568 successful executions, with no failures or ignored tests. Execution times exclude runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed. Only vault_storage_tests.rs changed during this implementation checkpoint; no production code or dependencies changed.
-
-Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun. Additional transaction failure injection, cross-context concurrency and application worker integration remain pending.
-
-Phase 3A.7 transaction integrity and failure handling checkpoint on 2026-12-03:
-
-| Test group | Passed | Execution time |
-|---|---:|---:|
-| crypto_core (native) | 128 | 18.77 s |
-| crypto_storage (native) | 98 | 5.00 s |
-| crypto_wasm (native) | 78 | 18.01 s |
-| crypto_storage (Window) | 143 | 18.33 s |
-| crypto_storage (dedicated Worker) | 143 | 18.47 s |
-
-The WASM suite contains 62 connection-related tests, 24 record codec tests, 17 transaction tests and 40 vault storage integration tests. The final regression verifies 447 distinct Rust test cases through 590 successful executions, with no failures or ignored tests. Execution times exclude runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed. Only transaction_tests.rs and vault_storage_tests.rs changed during this implementation checkpoint.
-
-Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun. Cross-context concurrency, physical storage failures, browser crash recovery and application worker integration remain outside this checkpoint's verified scope.
-
-These are development verification results, not an independent security audit. The worker is an execution isolation mechanism, not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits. See the component documentation for details.
+Direct WASM and eight worker browser suites passed at Phase 2. See [verification](tests/README.md) for coverage and performance observations. These are development results, not an independent security audit. Worker isolation is not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits.
 
 ## Development Roadmap
 
@@ -483,7 +427,7 @@ These are development verification results, not an independent security audit. T
 |---|---|---|
 | 1 | Independent cryptographic core | Implemented and committed |
 | 2 | WASM bindings and worker runtime | Implemented, tested and committed |
-| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management, transactional CRUD, concurrency and transaction integrity verified |
+| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management, transactional CRUD, concurrency and transaction integrity verified; final storage regression pending |
 | 4 | Open WebUI API compatibility investigation | Planned |
 | 5 | Open WebUI key management interface | Planned |
 | 6 | Encrypted chat persistence, ownership API and inference integration | Planned |
@@ -514,7 +458,7 @@ These are development verification results, not an independent security audit. T
 | 3A.7.2 | Atomic transaction rollback | Verified |
 | 3A.7.3 | Input ownership and transaction isolation | Verified |
 | 3A.7.4 | Failure recovery and final native, Window and dedicated Worker regression | Verified |
-| 3A.8 | Regression verification and JavaScript storage removal | Next |
+| 3A.8 | Storage compatibility and final regression | Compatibility verified; final regression pending |
 | 3B | Persistent vault lifecycle | Pending |
 | 3C | Compact browser SDK distribution as an npm package without runtime npm dependencies | Pending |
 | Phase 3 final | Regression and architecture documentation (architecture.md and editable SVG diagrams) | Pending |

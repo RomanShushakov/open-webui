@@ -1694,3 +1694,57 @@ async fn integrity_isolates_corrupted_accounts() {
     manager.close();
     cleanup(storage).await;
 }
+
+#[wasm_bindgen_test]
+async fn generation_different_vault_replacement() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+    let original = first.create(&make_record("account")).await.unwrap();
+    let stale = second.get("account").await.unwrap().unwrap();
+    assert!(original == stale);
+    remove_from_record(&first, &original).await.unwrap();
+    assert!(second.get("account").await.unwrap().is_none());
+
+    let vault_id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440001").unwrap();
+    let envelope = MasterKeyEnvelope::create(
+        &VaultIdentity { vault_id },
+        &MasterKey::generate().unwrap(),
+        b"replacement-vault",
+        &KdfParameters::default(),
+    )
+    .unwrap()
+    .to_json()
+    .unwrap();
+    let proposed = VaultRecord::create("account", vault_id, &envelope, TIMESTAMP + 1000).unwrap();
+    let replacement = first.create(&proposed).await.unwrap();
+    assert_ne!(replacement.vault_id(), stale.vault_id());
+    assert_ne!(replacement.generation_id(), stale.generation_id());
+    assert_eq!(replacement.revision(), stale.revision());
+    assert_eq!(replacement.account_id(), stale.account_id());
+
+    assert!(matches!(
+        update_from_record(&second, &stale, stale.master_envelope(), TIMESTAMP + 2000).await,
+        Err(StorageError::VaultConflict)
+    ));
+    assert!(first.get("account").await.unwrap() == Some(replacement.clone()));
+    assert_eq!(
+        remove_from_record(&second, &stale).await,
+        Err(StorageError::VaultConflict)
+    );
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+        assert!(storage.get("account").await.unwrap() == Some(replacement.clone()));
+    }
+    let refreshed = second.get("account").await.unwrap().unwrap();
+    let updated = update_from_record(&second, &refreshed, &envelope, TIMESTAMP + 3000)
+        .await
+        .unwrap();
+    assert!(updated == replacement.revise(&envelope, TIMESTAMP + 3000).unwrap());
+    first.close();
+    first.open().await.unwrap();
+    assert!(first.get("account").await.unwrap() == Some(updated.clone()));
+    remove_from_record(&first, &updated).await.unwrap();
+    assert!(second.get("account").await.unwrap().is_none());
+    second.close();
+    cleanup(first).await;
+}

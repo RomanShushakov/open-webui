@@ -43,6 +43,7 @@ Verified versions: Firefox 161.0.1 and GeckoDriver 0.37.1. The Snap provides the
 ```bash
 export GECKODRIVER=/snap/bin/firefox.geckodriver
 export MOZ_HEADLESS=1
+export WASM_BINDGEN_TEST_TIMEOUT=120
 ```
 
 Keep machine-specific driver paths outside the repository configuration. Other platforms require a compatible browser and WebDriver installation.
@@ -67,10 +68,10 @@ cargo test -p crypto_storage --locked
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected results at the Phase 3A.7 checkpoint:
+Expected results for the current test inventory:
 
 - Native storage tests: 98 passed.
-- WASM storage tests: 143 passed (62 connection-related tests, 24 record codec tests, 17 transaction tests and 40 vault storage tests).
+- WASM storage tests: 147 passed (65 connection-related tests, 24 record codec tests, 17 transaction tests and 41 vault storage tests).
 - Full native workspace: 304 passed (128 core, 98 storage, 78 WASM runtime).
 
 The WASM command executes tests annotated with wasm_bindgen_test. The existing native test annotations are unchanged. A successful cargo check with --tests only verifies compilation, not execution.
@@ -98,13 +99,13 @@ cargo fmt --all
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected: 143 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
+Expected: 147 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
 
 ```bash
 git diff -- crates/crypto_storage/src/lib.rs
 ```
 
-Both configurations were verified on 2026-12-03. The runner output does not explicitly identify the execution mode; verify the macro configuration for each run. Permanent automation of both modes is deferred to SDK testing.
+Both configurations were verified with 143 tests on 2026-12-03. Repeat both with the current 147-test suite. The runner output does not explicitly identify the execution mode; verify the macro configuration for each run. Permanent automation of both modes is deferred to SDK testing.
 
 ### Targeted connection regression
 
@@ -114,7 +115,7 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- o
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- connection_tests
 ```
 
-Expected: 27 connection manager, 10 opening waiter and 13 IndexedDB integration tests respectively. The full WASM suite also includes six opening state and six connection state tests.
+Expected: 27 connection manager, 10 opening waiter and 16 IndexedDB integration tests respectively. The full WASM suite also includes six opening state and six connection state tests.
 
 ### Targeted transactional persistence regression
 
@@ -124,9 +125,7 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- t
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests
 ```
 
-Expected: 24 record codec, 17 transaction and 40 vault storage tests respectively. Transaction tests include caller cancellation before submission and after submission, with commit, rollback and captured-resource cleanup checks.
-
-The Phase 3A.5 checkpoint passed 420 distinct Rust tests, with 536 successful executions across native, Window and dedicated Worker configurations. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. The release build and JavaScript suites remain separate verification steps and were not rerun at this checkpoint. Advanced concurrency, transaction integrity and application worker integration remain pending.
+Expected: 24 record codec, 17 transaction and 41 vault storage tests respectively. Transaction tests include caller cancellation before submission and after submission, with commit, rollback and captured-resource cleanup checks.
 
 ### Targeted concurrency and generation regression
 
@@ -136,11 +135,9 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- v
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests
 ```
 
-Expected: 12 concurrent mutation tests, four generation tests and 40 vault storage integration tests respectively. Valid encrypted replacement envelopes are cached in test fixtures to reduce repeated Argon2id operations without weakening the production KDF parameters.
+Expected: 12 concurrent mutation tests, five generation tests and 41 vault storage integration tests respectively. Valid encrypted replacement envelopes are cached in test fixtures to reduce repeated Argon2id operations without weakening the production KDF parameters.
 
-If WebDriver execution times out, run targeted tests independently and then repeat the complete suite. Individual passing tests do not replace a successful combined regression. The earlier concurrent update timeout was resolved after fixture reuse; its exact cause was not established.
-
-The Phase 3A.6 checkpoint passed 436 distinct Rust tests through 568 successful executions: 304 native tests, 132 Window tests and 132 dedicated Worker tests. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. The release build and JavaScript suites were not rerun. Cross-context concurrency, additional transaction failure injection and application worker integration remain pending.
+If WebDriver execution times out, run targeted tests independently and then repeat the complete suite. Individual passing tests do not replace a successful combined regression. Set WASM_BINDGEN_TEST_TIMEOUT=120 before repeating the complete suite. A successful rerun with this setting was observed; the exact cause of the earlier runner termination was not established.
 
 ### Targeted transaction integrity regression
 
@@ -153,7 +150,15 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- t
 
 Expected: four corrupted-record integrity tests, four rollback tests (including one existing test), one browser constraint failure test and four ownership/isolation tests respectively.
 
-The Phase 3A.7 checkpoint passed 447 distinct Rust tests through 590 successful executions: 304 native tests, 143 Window tests and 143 dedicated Worker tests. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. No production code or dependencies changed. JavaScript suites and release builds were not rerun. Cross-context concurrency, physical storage failures, browser crash recovery and application worker integration remain outside the verified scope.
+### Targeted storage compatibility regression
+
+```bash
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- connection_tests::rejects_unsupported_
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- connection_tests::invalidates_connection_on_version_upgrade
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests::generation_different_vault_replacement
+```
+
+Expected: two unsupported-schema tests, one external upgrade test and one different-vault replacement test.
 
 ## Generate browser bindings
 
@@ -174,11 +179,6 @@ for file in browser/*.js tests/browser/*.js tests/worker/*.js tests/worker/*.mjs
     node --check "$file" || break
 done
 node --test tests/worker/protocol.test.mjs
-node --test tests/storage/schema.test.mjs
-
-for file in browser/storage/*.js tests/storage/*.js tests/storage/*.mjs; do
-    node --check "$file" || break
-done
 ```
 
 ## Browser verification
@@ -199,7 +199,7 @@ Open the following URLs and run each suite with the tab visible. The server bind
 - http://localhost:8765/tests/worker/termination.html
 - http://localhost:8765/tests/worker/recovery.html
 
-Run the existing JavaScript storage browser suite as well when verifying storage changes. Clear the browser cache or use a hard reload if modified JavaScript appears stale. The previous storage browser checkpoint passed 27 tests.
+Clear the browser cache or use a hard reload if modified JavaScript appears stale.
 
 Stop the server with Ctrl+C. See [test coverage](tests/README.md) for expected results.
 
@@ -219,7 +219,7 @@ git add -- .
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-git commit -m "verify vault transaction integrity and failure recovery"
+git commit -m "complete rust vault storage implementation"
 git push
 git status
 git log -1 --oneline

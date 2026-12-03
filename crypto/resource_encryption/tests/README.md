@@ -2,11 +2,15 @@
 
 ## Coverage and status
 
-Local development verification reported on 2026-12-02. Native tests: 128 crypto_core and 78 crypto_wasm (206 total). JavaScript protocol tests: 34 (240 combined unit tests). Direct WASM and all eight worker suites passed. Protocol tests were also rerun against the uploaded Phase 2 source archive during documentation preparation (34 passed). Browser and native results below are reported local executions, not independently reproduced during documentation preparation.
+Latest reported local verification as of 2026-12-03: 304 native Rust tests passed at Phase 3A.7 (128 core, 98 storage, 78 WASM runtime). The current WASM storage suite passed 147 tests in 20.39 s, with no failures or ignored tests. Its inventory includes 65 connection-related tests, 24 record codec tests, 17 transaction tests and 41 vault storage integration tests. The previous 143-test suite passed in both Window and dedicated Worker configurations. The current inventory totals 451 distinct Rust tests; a fresh final regression in both modes is pending.
+
+Phase 2 verification on 2026-12-02 passed 34 worker protocol tests, direct WASM browser tests and all eight worker suites. Results and measurements below are reported local executions, not independently reproduced during documentation preparation.
 
 | Suite | Coverage |
 |---|---|
 | crypto_core | Known-answer tests, key hierarchy, authenticated context, tampering, bounds, backup and recovery |
+| crypto_storage (native) | Storage errors, schema, typed records and revision validation |
+| crypto_storage (WASM) | IndexedDB lifecycle, schema compatibility, record codec, transactional CRUD, concurrency, generation protection, rollback and corrupted-record isolation |
 | crypto_wasm | Vault state transitions, bindings and resource operations |
 | worker/protocol.test.mjs | Request, response, argument and operation result validation |
 | browser/index.html | Direct WASM smoke, security, lifecycle, backup and performance |
@@ -69,4 +73,4 @@ All four recovery groups passed (2853.76 ms total). Recovery unlock took 149.52 
 - Promise settlement and memory capacity measurements do not prove physical erasure.
 - Worker output transfer is implemented and received bytes verified; sender detachment is not directly observed by the tests.
 - Shared-buffer rejection is tested at the client boundary; raw worker shared-buffer rejection is not independently exercised.
-- Actual reloads, durable transactions, multi-tab behavior, backend authorization, inference plaintext paths and independent security audit remain pending.
+- Integrated vault reload recovery, simultaneous access across distinct tabs or workers, physical storage failure and browser crash recovery, backend authorization, inference plaintext paths and independent security audit remain pending. IndexedDB transaction completion and rollback are verified independently of the worker runtime.

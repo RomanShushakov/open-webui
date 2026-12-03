@@ -1,6 +1,6 @@
 //! Conversion between validated vault records and IndexedDB objects.
 //!
-//! Preserves the existing JavaScript storage representation.
+//! Converts validated vault records to and from IndexedDB objects.
 //! Values retrieved from IndexedDB remain untrusted until validated.
 
 use js_sys::{Array, JSON, Object, Reflect};
