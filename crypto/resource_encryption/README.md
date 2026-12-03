@@ -67,11 +67,13 @@ The IndexedDB module currently includes:
 | schema | Physical database schema creation and validation |
 | event_listener, completion | Owned browser callbacks and asynchronous result delivery |
 | open_request, open_events, open_state | Opening events and failure preservation |
-| database | RAII ownership of database connections |
+| database | RAII connection ownership and external invalidation |
 | connection | Asynchronous database opening |
-| connection_state, connection_manager | Persistent connection ownership and lifecycle transitions |
+| connection_state, connection_manager | Shared opening, cancellation and persistent connection lifecycle |
+| opening_waiters | Independent callers and shared opening result delivery |
+| connection_tests | IndexedDB integration tests (test-only module) |
 
-The browser-specific module supports factory discovery in windows and Web Workers. Browser execution of lifecycle unit tests is verified; actual IndexedDB integration and worker execution of the Rust storage layer remain to be verified.
+The browser-specific module supports factory discovery in windows and Web Workers. Lifecycle unit tests and actual IndexedDB integration tests have passed in headless Firefox in both Window and dedicated Worker configurations. Transactional vault record persistence is not yet implemented in Rust.
 
 ### crypto_wasm
 
@@ -298,9 +300,20 @@ The future backend must enforce authenticated resource ownership. The browser st
 
 The target dependency direction is crypto_wasm -> crypto_storage -> crypto_core, with crypto_wasm also using crypto_core directly. The Rust storage crate is not yet integrated into the WASM vault API. The existing JavaScript storage remains in place during migration.
 
-The connection manager owns a validated database connection and exposes Closed, Opening and Open states. Opening identities prevent obsolete results from modifying newer connection states. An opening guard resets an abandoned opening future, and owned database handles request closure on drop. Low-level request listeners remain alive until a terminal browser event.
+The connection manager owns a validated database connection and exposes Closed, Opening and Open states. Concurrent opening callers share one background operation and receive independent completion results. Dropping an individual caller does not cancel the shared opening. Opening identities prevent obsolete results from modifying newer connection states.
 
-Concurrent opening calls are currently rejected rather than deduplicated. Closing invalidates pending opening results but does not immediately wake awaiting callers. Full cancellation, external connection invalidation, version changes and browser event failure handling remain outstanding.
+The manager owns the cancellation sender for each opening operation. Explicit closure notifies waiting callers and signals cancellation; destruction of the manager also cancels the background operation. Cancellation takes priority over a simultaneously ready opening result. Owned database handles request closure on drop.
+
+Browser opening requests cannot be forcibly cancelled through the IndexedDB API. Low-level listeners remain alive until a terminal browser event, even after cancellation or a blocked error has been reported. Abandoned successful connections are closed and cancelled or failed upgrade transactions are aborted where applicable.
+
+Each database owner tracks its own validity. A versionchange event invalidates and closes the affected connection; an unexpected close event invalidates it. The manager reports invalidated connections as Closed, rejects database access and permits reopening. An invalidated owner is released on explicit closure, replacement or destruction. Connection-local validity prevents obsolete events from invalidating newer connections.
+
+Known connection limitations:
+
+- Permanently blocked browser requests can retain pending request listeners until terminal completion or execution-context destruction.
+- Exceptional failures during opening-event listener registration are not exhaustively covered.
+- Unexpected browser closure was verified using a synthetic close event, not an induced browser storage failure.
+- Dedicated Worker tests exercise the Rust storage layer, not integration with the existing application worker protocol.
 
 After transactional CRUD and browser regression verification, the JavaScript storage implementation can be removed. The worker and application-facing client will remain thin adapters around the Rust implementation.
 
@@ -338,20 +351,26 @@ Phase 1 and Phase 2 implementation verified locally on 2026-12-02:
 - Direct WASM browser suite and eight worker browser suites passed.
 - Native Clippy, WASM compatibility check and release build passed.
 
-Phase 3 storage verification on 2026-12-03:
+Phase 3A.4 connection management checkpoint on 2026-12-03:
 
 | Test group | Passed | Verification |
 |---|---:|---|
-| Rust storage errors, schema and records | 98 | Native execution |
-| Rust opening operation state | 6 | Headless Firefox |
-| Rust connection state | 6 | Headless Firefox |
-| Rust connection manager | 18 | Headless Firefox |
+| crypto_core | 128 | Native execution |
+| crypto_wasm | 78 | Native execution |
+| crypto_storage errors, schema and records | 98 | Native execution |
+| Rust opening operation state | 6 | Window and dedicated Worker |
+| Rust connection state | 6 | Window and dedicated Worker |
+| Rust connection manager | 27 | Window and dedicated Worker |
+| Rust opening waiters | 10 | Window and dedicated Worker |
+| Rust IndexedDB integration | 13 | Window and dedicated Worker |
 | JavaScript storage schema | 35 | Earlier checkpoint |
 | JavaScript IndexedDB storage | 27 | Earlier checkpoint |
 
-The current interim checkpoint passed all 128 Rust storage tests, native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks. The 30 WASM tests passed twice in headless Firefox. Earlier core, WASM runtime and JavaScript results are retained as historical verification, not a fresh full regression run.
+The final Rust regression passed 304 native tests and 62 WASM tests in each execution configuration: 366 distinct test cases and 428 successful test executions. The native suites completed in 19.09 s (core), 5.24 s (storage) and 19.34 s (WASM runtime). The dedicated Worker and Window suites completed in 0.75 s and 0.73 s respectively, excluding runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed.
 
-Verified browser test environment: Ubuntu 24.04.5 LTS (x86_64), Firefox 161.0.1, GeckoDriver 0.37.1 and wasm-bindgen-test-runner 0.2.130. The Rust WASM tests currently exercise lifecycle logic, not actual IndexedDB operations.
+The two WASM execution modes are identified by the reported test configuration changes; the runner output itself does not distinguish them. JavaScript results and earlier release build results are historical, not part of this fresh regression.
+
+Verified browser test environment: Ubuntu 24.04.5 LTS (x86_64), Firefox 161.0.1, GeckoDriver 0.37.1 and wasm-bindgen-test-runner 0.2.130. Integration coverage includes schema creation, connection reuse, concurrent opening, caller cancellation, abandoned requests, blocked upgrades, external deletion, reopening and synthetic unexpected closure.
 
 These are development verification results, not an independent security audit. The worker is an execution isolation mechanism, not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits. See the component documentation for details.
 
@@ -361,7 +380,7 @@ These are development verification results, not an independent security audit. T
 |---|---|---|
 | 1 | Independent cryptographic core | Implemented and committed |
 | 2 | WASM bindings and worker runtime | Implemented, tested and committed |
-| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model and basic connection lifecycle verified |
+| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model and IndexedDB connection management verified |
 | 4 | Open WebUI API compatibility investigation | Planned |
 | 5 | Open WebUI key management interface | Planned |
 | 6 | Encrypted chat persistence, ownership API and inference integration | Planned |
@@ -373,12 +392,12 @@ These are development verification results, not an independent security audit. T
 | Step | Scope | Status |
 |---|---|---|
 | 3A.1-3A.3 | Rust storage crate, schema and record model | Verified and committed |
-| 3A.4.1-3A.4.4.3 | IndexedDB opening infrastructure and basic connection lifecycle | Implemented; interim verification passed |
-| WASM testing infrastructure | Cargo runner and browser lifecycle tests | Verified |
-| 3A.4.4.4 | Concurrent opening deduplication | Next |
-| 3A.4.5 | Cancellation and version changes | Pending |
-| 3A.4.6 | IndexedDB browser and worker integration tests | Pending |
-| 3A.5 | Transactional CRUD | Pending |
+| 3A.4.1-3A.4.4.3 | IndexedDB opening infrastructure and basic connection lifecycle | Verified and committed |
+| WASM testing infrastructure | Cargo runner and browser lifecycle tests | Verified and committed |
+| 3A.4.4.4 | Concurrent opening deduplication | Verified |
+| 3A.4.5 | Cancellation, blocked requests and external invalidation | Verified within planned scope |
+| 3A.4.6 | IndexedDB browser and dedicated Worker integration tests | Verified |
+| 3A.5 | Transactional CRUD | Next |
 | 3A.6 | Concurrency and generation protection | Pending |
 | 3A.7 | Transaction integrity and failure handling | Pending |
 | 3A.8 | Regression verification and JavaScript storage removal | Pending |

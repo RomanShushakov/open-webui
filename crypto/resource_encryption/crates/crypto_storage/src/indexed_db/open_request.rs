@@ -54,7 +54,7 @@ pub fn handle_open_upgrade(request: &IdbOpenDbRequest) -> StorageResult<()> {
 ///
 /// Incompatible connections are closed automatically.
 pub fn handle_open_success(request: &IdbOpenDbRequest) -> StorageResult<Database> {
-    let database = Database::new(request_database(request)?);
+    let database = Database::new(request_database(request)?)?;
 
     validate_database_schema(database.as_database())?;
 

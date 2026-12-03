@@ -67,10 +67,11 @@ cargo test -p crypto_storage --locked
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected results at the interim checkpoint:
+Expected results at the Phase 3A.4 checkpoint:
 
 - Native storage tests: 98 passed.
-- WASM lifecycle tests: 30 passed in headless Firefox.
+- WASM storage tests: 62 passed, including 13 IndexedDB integration tests.
+- Full native workspace: 304 passed (128 core, 98 storage, 78 WASM runtime).
 
 The WASM command executes tests annotated with wasm_bindgen_test. The existing native test annotations are unchanged. A successful cargo check with --tests only verifies compilation, not execution.
 
@@ -81,7 +82,41 @@ Troubleshooting:
 - Zero WASM tests: verify test annotations and the browser test configuration in crypto_storage/src/lib.rs.
 - A missing webdriver.json message is informational when default browser capabilities work.
 
-The current WASM tests exercise lifecycle logic. Real IndexedDB operations and Web Worker integration require additional regression tests.
+### Dedicated Worker verification
+
+The default test configuration in crates/crypto_storage/src/lib.rs should remain:
+
+```rust
+#[cfg(all(test, target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+```
+
+Temporarily replace run_in_browser with run_in_dedicated_worker in that macro. Run the same suite:
+
+```bash
+cargo fmt --all
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
+```
+
+Expected: 62 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
+
+```bash
+git diff -- crates/crypto_storage/src/lib.rs
+```
+
+Both configurations were verified on 2026-12-03. The runner output does not explicitly identify the execution mode; verify the macro configuration for each run. Permanent automation of both modes is deferred to SDK testing.
+
+### Targeted connection regression
+
+```bash
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- connection_manager
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- opening_waiters
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- connection_tests
+```
+
+Expected: 27 connection manager, 10 opening waiter and 13 IndexedDB integration tests respectively. The full WASM suite also includes six opening state and six connection state tests.
+
+The final checkpoint passed 366 distinct Rust tests, with 428 executions across native, Window and dedicated Worker configurations. Transactional CRUD and integration with the application worker remain pending.
 
 ## Generate browser bindings
 
@@ -147,8 +182,10 @@ git add -- .
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-git commit -m "introduce rust indexeddb connection lifecycle and wasm testing"
+git commit -m "complete rust indexeddb connection management"
 git push
+git status
+git log -1 --oneline
 ```
 
 Verify the current branch and staged changes before committing. Do not stage generated artifacts, secrets or unrelated changes.

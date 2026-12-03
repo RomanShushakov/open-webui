@@ -3,14 +3,25 @@
 //! Owns the database connection and coordinates
 //! its asynchronous lifecycle.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    future::{Future, poll_fn},
+    rc::{Rc, Weak},
+    task::Poll,
+};
+
+use futures_channel::oneshot;
+use wasm_bindgen_futures::spawn_local;
 
 use crate::{
     error::{StorageError, StorageResult},
     schema::validate_database_name,
 };
 
-use super::{connection::open_database, connection_state::ConnectionState, database::Database};
+use super::{
+    completion::receive_completion, connection::open_database, connection_state::ConnectionState,
+    database::Database, opening_waiters::OpeningWaiters,
+};
 
 /// Identity of an individual database opening operation.
 ///
@@ -45,7 +56,11 @@ impl Default for OpeningIdentity {
 /// Internal resource-owning connection state.
 enum ManagedConnection {
     Closed,
-    Opening(OpeningIdentity),
+    Opening {
+        identity: OpeningIdentity,
+        waiters: OpeningWaiters,
+        cancellation: oneshot::Sender<()>,
+    },
     Open(Database),
 }
 
@@ -54,86 +69,143 @@ impl ManagedConnection {
     fn state(&self) -> ConnectionState {
         match self {
             Self::Closed => ConnectionState::Closed,
-            Self::Opening(_) => ConnectionState::Opening,
-            Self::Open(_) => ConnectionState::Open,
+
+            Self::Opening { .. } => ConnectionState::Opening,
+
+            Self::Open(database) if database.is_valid() => ConnectionState::Open,
+
+            Self::Open(_) => ConnectionState::Closed,
         }
     }
 
     /// Begin an opening operation from the closed state.
-    fn begin_opening(&mut self) -> Option<OpeningIdentity> {
-        if !matches!(self, Self::Closed) {
+    fn begin_opening(&mut self) -> Option<(OpeningIdentity, oneshot::Receiver<()>)> {
+        if !self.state().is_closed() {
             return None;
         }
 
         let identity = OpeningIdentity::new();
+        let (cancellation, receiver) = oneshot::channel();
 
-        *self = Self::Opening(identity.clone());
+        *self = Self::Opening {
+            identity: identity.clone(),
+            waiters: OpeningWaiters::new(),
+            cancellation,
+        };
 
-        Some(identity)
+        Some((identity, receiver))
     }
 
-    /// Accept a database only for the current opening
-    /// operation.
-    ///
-    /// Obsolete database results are dropped and their
-    /// connections are closed automatically.
-    fn finish_opening(&mut self, identity: &OpeningIdentity, database: Database) -> bool {
+    /// Subscribe to the current opening operation.
+    fn subscribe(&mut self) -> Option<oneshot::Receiver<StorageResult<()>>> {
         match self {
-            Self::Opening(current) if current.matches(identity) => {
-                *self = Self::Open(database);
+            Self::Opening { waiters, .. } => Some(waiters.subscribe()),
 
-                true
-            }
-
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Reset the connection state to closed.
-    fn close(&mut self) {
-        *self = Self::Closed;
+    /// Determine whether an opening identity is current.
+    fn is_current_opening(&self, identity: &OpeningIdentity) -> bool {
+        matches!(
+            self,
+            Self::Opening {
+                identity: current,
+                ..
+            } if current.matches(identity)
+        )
     }
 
-    /// Reset a failed opening operation.
+    /// Replace the current opening state with its result.
     ///
-    /// Only the currently active opening operation
-    /// may reset the connection state.
-    fn fail_opening(&mut self, identity: &OpeningIdentity) -> bool {
-        match self {
-            Self::Opening(current) if current.matches(identity) => {
-                *self = Self::Closed;
+    /// Returns the waiters and their corresponding result
+    /// for delivery outside the connection state borrow.
+    fn finish_opening(
+        &mut self,
+        identity: &OpeningIdentity,
+        result: StorageResult<Database>,
+    ) -> Option<(OpeningWaiters, StorageResult<()>)> {
+        if !self.is_current_opening(identity) {
+            return None;
+        }
 
-                true
-            }
+        let (next_state, result) = match result {
+            Ok(database) if database.is_valid() => (Self::Open(database), Ok(())),
 
-            _ => false,
+            Ok(_) => (
+                Self::Closed,
+                Err(StorageError::StorageNotOpen(
+                    "IndexedDB connection was invalidated during opening",
+                )),
+            ),
+
+            Err(error) => (Self::Closed, Err(error)),
+        };
+
+        let previous = std::mem::replace(self, next_state);
+
+        match previous {
+            Self::Opening { waiters, .. } => Some((waiters, result)),
+            _ => unreachable!("Expected current opening operation"),
         }
     }
 }
 
-/// Resets an unfinished opening operation when
-/// its owning future is dropped.
+/// Await an operation until its cancellation sender is dropped or signalled.
 ///
-/// Obsolete operation identities cannot modify
-/// a newer connection state.
-struct OpeningGuard {
-    connection: Rc<RefCell<ManagedConnection>>,
-    identity: OpeningIdentity,
-}
+/// Cancellation takes priority when both futures are ready.
+/// Dropping the operation releases its result receiver.
+async fn until_cancelled<T>(
+    operation: impl Future<Output = T>,
+    mut cancellation: oneshot::Receiver<()>,
+) -> Option<T> {
+    let mut operation = std::pin::pin!(operation);
 
-impl OpeningGuard {
-    /// Create a guard for the current opening operation.
-    fn new(connection: Rc<RefCell<ManagedConnection>>, identity: OpeningIdentity) -> Self {
-        Self {
-            connection,
-            identity,
+    poll_fn(|context| {
+        if std::pin::Pin::new(&mut cancellation)
+            .poll(context)
+            .is_ready()
+        {
+            return Poll::Ready(None);
         }
-    }
+
+        operation.as_mut().poll(context).map(Some)
+    })
+    .await
 }
 
-impl Drop for OpeningGuard {
-    fn drop(&mut self) {
-        self.connection.borrow_mut().fail_opening(&self.identity);
+/// Execute a shared database opening operation.
+///
+/// The background operation does not retain ownership
+/// of the managed connection state.
+async fn execute_opening(
+    connection: Weak<RefCell<ManagedConnection>>,
+    database_name: String,
+    identity: OpeningIdentity,
+    cancellation: oneshot::Receiver<()>,
+) {
+    // Avoid starting an operation that has already
+    // become obsolete before background execution.
+    let is_current = connection
+        .upgrade()
+        .is_some_and(|connection| connection.borrow().is_current_opening(&identity));
+
+    if !is_current {
+        return;
+    }
+
+    let Some(result) = until_cancelled(open_database(&database_name), cancellation).await else {
+        return;
+    };
+
+    let Some(connection) = connection.upgrade() else {
+        return;
+    };
+
+    let completion = connection.borrow_mut().finish_opening(&identity, result);
+
+    if let Some((waiters, result)) = completion {
+        waiters.complete(result);
     }
 }
 
@@ -175,26 +247,64 @@ impl ConnectionManager {
         self.state().is_open()
     }
 
-    /// Begin an opening operation.
+    /// Open and validate the managed database connection.
     ///
-    /// Returns an identity only when the connection
-    /// was previously closed.
-    pub fn begin_opening(&self) -> Option<OpeningIdentity> {
-        self.connection.borrow_mut().begin_opening()
+    /// Concurrent callers share the current opening
+    /// operation and receive independent result receivers.
+    ///
+    /// Cancelling an individual caller does not cancel
+    /// the shared opening operation.
+    pub async fn open(&self) -> StorageResult<()> {
+        let (receiver, identity) = {
+            let mut connection = self.connection.borrow_mut();
+
+            if connection.state().is_open() {
+                return Ok(());
+            }
+
+            let identity = connection.begin_opening();
+
+            let receiver = connection.subscribe().ok_or(StorageError::StorageFailed(
+                "Unable to subscribe to IndexedDB opening",
+            ))?;
+
+            (receiver, identity)
+        };
+
+        if let Some((identity, cancellation)) = identity {
+            spawn_local(execute_opening(
+                Rc::downgrade(&self.connection),
+                self.database_name.clone(),
+                identity,
+                cancellation,
+            ));
+        }
+
+        receive_completion(receiver).await
     }
 
-    /// Accept the result of the current opening operation.
-    pub fn finish_opening(&self, identity: &OpeningIdentity, database: Database) -> bool {
-        self.connection
-            .borrow_mut()
-            .finish_opening(identity, database)
-    }
-
-    /// Request closure of the managed connection.
+    /// Close the managed database connection.
     ///
+    /// Pending opening callers receive a cancellation error.
     /// Any outstanding opening identity becomes obsolete.
     pub fn close(&self) {
-        self.connection.borrow_mut().close();
+        let previous = {
+            let mut connection = self.connection.borrow_mut();
+
+            std::mem::replace(&mut *connection, ManagedConnection::Closed)
+        };
+
+        if let ManagedConnection::Opening {
+            waiters,
+            cancellation,
+            ..
+        } = previous
+        {
+            let _ = cancellation.send(());
+            waiters.complete(Err(StorageError::StorageNotOpen(
+                "IndexedDB connection opening was cancelled",
+            )));
+        }
     }
 
     /// Access the currently opened database synchronously.
@@ -207,65 +317,12 @@ impl ConnectionManager {
         let connection = self.connection.borrow();
 
         match &*connection {
-            ManagedConnection::Open(database) => operation(database),
+            ManagedConnection::Open(database) if database.is_valid() => operation(database),
 
             _ => Err(StorageError::StorageNotOpen(
                 "IndexedDB connection is not open",
             )),
         }
-    }
-
-    /// Open and validate the managed database connection.
-    ///
-    /// An already opened connection is reused.
-    ///
-    /// Concurrent opening requests are temporarily rejected
-    /// until shared opening result delivery is implemented.
-    pub async fn open(&self) -> StorageResult<()> {
-        match self.state() {
-            ConnectionState::Open => return Ok(()),
-
-            ConnectionState::Opening => {
-                return Err(StorageError::StorageFailed(
-                    "IndexedDB connection is already opening",
-                ));
-            }
-
-            ConnectionState::Closed => {}
-        }
-
-        let identity = self.begin_opening().ok_or(StorageError::StorageFailed(
-            "Unable to begin IndexedDB connection opening",
-        ))?;
-
-        let _guard = OpeningGuard::new(Rc::clone(&self.connection), identity.clone());
-
-        match open_database(&self.database_name).await {
-            Ok(database) => {
-                if self.finish_opening(&identity, database) {
-                    Ok(())
-                } else {
-                    Err(StorageError::StorageNotOpen(
-                        "IndexedDB connection opening was cancelled",
-                    ))
-                }
-            }
-
-            Err(error) => {
-                if self.fail_opening(&identity) {
-                    Err(error)
-                } else {
-                    Err(StorageError::StorageNotOpen(
-                        "IndexedDB connection opening was cancelled",
-                    ))
-                }
-            }
-        }
-    }
-
-    /// Reset the current opening operation after failure.
-    fn fail_opening(&self, identity: &OpeningIdentity) -> bool {
-        self.connection.borrow_mut().fail_opening(identity)
     }
 }
 
@@ -273,6 +330,30 @@ impl ConnectionManager {
 mod tests {
     use super::*;
     use wasm_bindgen_test::wasm_bindgen_test;
+
+    fn begin_opening(manager: &ConnectionManager) -> Option<OpeningIdentity> {
+        manager
+            .connection
+            .borrow_mut()
+            .begin_opening()
+            .map(|(identity, _)| identity)
+    }
+
+    fn fail_opening(manager: &ConnectionManager, identity: &OpeningIdentity) -> bool {
+        let completion = manager.connection.borrow_mut().finish_opening(
+            identity,
+            Err(StorageError::StorageFailed("Test opening failure")),
+        );
+
+        match completion {
+            Some((waiters, result)) => {
+                waiters.complete(result);
+                true
+            }
+
+            None => false,
+        }
+    }
 
     #[wasm_bindgen_test]
     fn creates_independent_opening_identities() {
@@ -311,24 +392,24 @@ mod tests {
     fn begins_opening_from_closed_state() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        assert!(manager.begin_opening().is_some());
+        assert!(begin_opening(&manager).is_some());
 
         assert_eq!(manager.state(), ConnectionState::Opening,);
     }
 
     #[wasm_bindgen_test]
-    fn rejects_second_opening_operation() {
+    fn prevents_duplicate_opening_identity() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        assert!(manager.begin_opening().is_some());
-        assert!(manager.begin_opening().is_none());
+        assert!(begin_opening(&manager).is_some());
+        assert!(begin_opening(&manager).is_none());
     }
 
     #[wasm_bindgen_test]
     fn closes_pending_opening_operation() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        manager.begin_opening().unwrap();
+        begin_opening(&manager).unwrap();
         manager.close();
 
         assert_eq!(manager.state(), ConnectionState::Closed,);
@@ -348,11 +429,11 @@ mod tests {
     fn creates_new_identity_after_closure() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let first = manager.begin_opening().unwrap();
+        let first = begin_opening(&manager).unwrap();
 
         manager.close();
 
-        let second = manager.begin_opening().unwrap();
+        let second = begin_opening(&manager).unwrap();
 
         assert!(!first.matches(&second));
     }
@@ -373,7 +454,7 @@ mod tests {
     fn rejects_database_access_while_opening() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        manager.begin_opening().unwrap();
+        begin_opening(&manager).unwrap();
 
         let result = manager.with_database(|_| Ok(()));
 
@@ -387,9 +468,9 @@ mod tests {
     fn resets_current_failed_opening() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let identity = manager.begin_opening().unwrap();
+        let identity = begin_opening(&manager).unwrap();
 
-        assert!(manager.fail_opening(&identity));
+        assert!(fail_opening(&manager, &identity));
         assert!(manager.state().is_closed());
     }
 
@@ -397,16 +478,16 @@ mod tests {
     fn rejects_obsolete_opening_failure() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let first = manager.begin_opening().unwrap();
+        let first = begin_opening(&manager).unwrap();
 
         manager.close();
 
-        let second = manager.begin_opening().unwrap();
+        let second = begin_opening(&manager).unwrap();
 
-        assert!(!manager.fail_opening(&first));
+        assert!(!fail_opening(&manager, &first));
         assert!(manager.state().is_opening());
 
-        assert!(manager.fail_opening(&second));
+        assert!(fail_opening(&manager, &second));
         assert!(manager.state().is_closed());
     }
 
@@ -414,11 +495,11 @@ mod tests {
     fn rejects_failure_after_closure() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let identity = manager.begin_opening().unwrap();
+        let identity = begin_opening(&manager).unwrap();
 
         manager.close();
 
-        assert!(!manager.fail_opening(&identity));
+        assert!(!fail_opening(&manager, &identity));
         assert!(manager.state().is_closed());
     }
 
@@ -426,61 +507,199 @@ mod tests {
     fn supports_reopening_after_failure() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let first = manager.begin_opening().unwrap();
+        let first = begin_opening(&manager).unwrap();
 
-        assert!(manager.fail_opening(&first));
+        assert!(fail_opening(&manager, &first));
 
-        let second = manager.begin_opening().unwrap();
+        let second = begin_opening(&manager).unwrap();
 
         assert!(!first.matches(&second));
         assert!(manager.state().is_opening());
     }
 
     #[wasm_bindgen_test]
-    fn guard_resets_unfinished_opening() {
+    async fn subscribes_multiple_callers_to_current_opening() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let identity = manager.begin_opening().unwrap();
+        let identity = begin_opening(&manager).unwrap();
 
-        let guard = OpeningGuard::new(Rc::clone(&manager.connection), identity);
+        let first = manager.connection.borrow_mut().subscribe().unwrap();
 
-        assert!(manager.state().is_opening());
+        let second = manager.connection.borrow_mut().subscribe().unwrap();
 
-        drop(guard);
+        assert!(begin_opening(&manager).is_none());
+        assert!(fail_opening(&manager, &identity));
 
-        assert!(manager.state().is_closed());
+        let expected = Err(StorageError::StorageFailed("Test opening failure"));
+
+        assert_eq!(receive_completion(first).await, expected,);
+
+        assert_eq!(receive_completion(second).await, expected,);
     }
 
     #[wasm_bindgen_test]
-    fn obsolete_guard_preserves_new_opening() {
+    async fn cancelled_caller_preserves_shared_opening() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let first = manager.begin_opening().unwrap();
+        let identity = begin_opening(&manager).unwrap();
 
-        let guard = OpeningGuard::new(Rc::clone(&manager.connection), first);
+        let first = manager.connection.borrow_mut().subscribe().unwrap();
 
-        manager.close();
+        let second = manager.connection.borrow_mut().subscribe().unwrap();
 
-        let second = manager.begin_opening().unwrap();
-
-        drop(guard);
+        drop(first);
 
         assert!(manager.state().is_opening());
-        assert!(manager.fail_opening(&second));
+        assert!(fail_opening(&manager, &identity));
+
+        assert_eq!(
+            receive_completion(second).await,
+            Err(StorageError::StorageFailed("Test opening failure",)),
+        );
     }
 
     #[wasm_bindgen_test]
-    fn guard_preserves_closed_state() {
+    async fn closing_notifies_all_opening_callers() {
         let manager = ConnectionManager::new("test_database").unwrap();
 
-        let identity = manager.begin_opening().unwrap();
+        begin_opening(&manager).unwrap();
 
-        let guard = OpeningGuard::new(Rc::clone(&manager.connection), identity);
+        let first = manager.connection.borrow_mut().subscribe().unwrap();
+
+        let second = manager.connection.borrow_mut().subscribe().unwrap();
 
         manager.close();
 
-        drop(guard);
+        let expected = Err(StorageError::StorageNotOpen(
+            "IndexedDB connection opening was cancelled",
+        ));
 
         assert!(manager.state().is_closed());
+
+        assert_eq!(receive_completion(first).await, expected,);
+
+        assert_eq!(receive_completion(second).await, expected,);
+    }
+
+    #[wasm_bindgen_test]
+    async fn obsolete_failure_preserves_new_waiters() {
+        let manager = ConnectionManager::new("test_database").unwrap();
+
+        let first = begin_opening(&manager).unwrap();
+
+        manager.close();
+
+        let second = begin_opening(&manager).unwrap();
+
+        let receiver = manager.connection.borrow_mut().subscribe().unwrap();
+
+        assert!(!fail_opening(&manager, &first));
+        assert!(manager.state().is_opening());
+
+        assert!(fail_opening(&manager, &second));
+
+        assert_eq!(
+            receive_completion(receiver).await,
+            Err(StorageError::StorageFailed("Test opening failure",)),
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn weak_reference_does_not_retain_manager_state() {
+        let manager = ConnectionManager::new("test_database").unwrap();
+
+        let connection = Rc::downgrade(&manager.connection);
+
+        assert!(connection.upgrade().is_some());
+
+        drop(manager);
+
+        assert!(connection.upgrade().is_none());
+    }
+
+    #[wasm_bindgen_test]
+    async fn obsolete_background_operation_does_not_start() {
+        let manager = ConnectionManager::new("test_database").unwrap();
+
+        let (first, cancellation) = manager.connection.borrow_mut().begin_opening().unwrap();
+
+        manager.close();
+
+        let second = begin_opening(&manager).unwrap();
+
+        execute_opening(
+            Rc::downgrade(&manager.connection),
+            manager.database_name().to_owned(),
+            first,
+            cancellation,
+        )
+        .await;
+
+        assert!(manager.state().is_opening());
+        assert!(fail_opening(&manager, &second));
+    }
+
+    #[wasm_bindgen_test]
+    async fn cancellation_signal_stops_operation() {
+        let (sender, receiver) = oneshot::channel();
+        sender.send(()).unwrap();
+
+        assert_eq!(
+            until_cancelled(std::future::pending::<()>(), receiver).await,
+            None
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn dropped_sender_stops_operation() {
+        let (sender, receiver) = oneshot::channel();
+        drop(sender);
+
+        assert_eq!(
+            until_cancelled(std::future::pending::<()>(), receiver).await,
+            None
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn cancellation_takes_priority_over_ready_result() {
+        let (sender, receiver) = oneshot::channel();
+        sender.send(()).unwrap();
+
+        assert_eq!(
+            until_cancelled(std::future::ready(42), receiver).await,
+            None
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn delivers_result_without_cancellation() {
+        let (sender, receiver) = oneshot::channel();
+
+        assert_eq!(
+            until_cancelled(std::future::ready(42), receiver).await,
+            Some(42)
+        );
+        drop(sender);
+    }
+
+    #[wasm_bindgen_test]
+    async fn closing_signals_background_cancellation() {
+        let manager = ConnectionManager::new("test_database").unwrap();
+        let (_, receiver) = manager.connection.borrow_mut().begin_opening().unwrap();
+
+        manager.close();
+
+        assert_eq!(receiver.await, Ok(()));
+    }
+
+    #[wasm_bindgen_test]
+    async fn dropping_manager_signals_background_cancellation() {
+        let manager = ConnectionManager::new("test_database").unwrap();
+        let (_, receiver) = manager.connection.borrow_mut().begin_opening().unwrap();
+
+        drop(manager);
+
+        assert!(receiver.await.is_err());
     }
 }

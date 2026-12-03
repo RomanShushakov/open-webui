@@ -16,7 +16,11 @@ mod factory;
 mod open_events;
 mod open_request;
 mod open_state;
+mod opening_waiters;
 mod schema;
+
+#[cfg(test)]
+mod connection_tests;
 
 pub use completion::{Completion, receive_completion};
 pub use connection::{open_database, request_database_open};
