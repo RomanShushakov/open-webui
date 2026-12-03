@@ -151,6 +151,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto_storage"
+version = "0.1.0"
+dependencies = [
+ "crypto_core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "crypto_wasm"
 version = "0.1.0"
 dependencies = [
