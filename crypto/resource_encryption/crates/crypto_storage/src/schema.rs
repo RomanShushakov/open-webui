@@ -17,6 +17,8 @@ pub const DATABASE_VERSION: u32 = 1;
 /// Object store containing persistent vault records.
 pub const VAULT_STORE_NAME: &str = "vaults";
 
+pub const VAULT_STORE_KEY_PATH: &str = "account_id";
+
 /// Current persistent vault record schema version.
 pub const RECORD_SCHEMA_VERSION: u32 = 1;
 
@@ -178,6 +180,7 @@ mod tests {
         assert_eq!(DATABASE_NAME, "resource_encryption");
         assert_eq!(DATABASE_VERSION, 1);
         assert_eq!(VAULT_STORE_NAME, "vaults");
+        assert_eq!(VAULT_STORE_KEY_PATH, "account_id");
         assert_eq!(RECORD_SCHEMA_VERSION, 1);
         assert_eq!(MAX_ACCOUNT_ID_LENGTH, 256);
         assert_eq!(MAX_DATABASE_NAME_LENGTH, 256);

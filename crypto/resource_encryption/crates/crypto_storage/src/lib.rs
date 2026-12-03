@@ -1,13 +1,16 @@
-//! Persistent storage infrastructure for encrypted resources.
-//!
-//! Provides platform-independent storage models and validation,
-//! together with browser-specific persistence implementations.
+//! Persistent storage for encrypted resource vaults.
 
 #![forbid(unsafe_code)]
 
 pub mod error;
 pub mod record;
 pub mod schema;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod indexed_db;
+
+#[cfg(all(test, target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
 pub use error::{StorageError, StorageResult};
 pub use record::VaultRecord;
