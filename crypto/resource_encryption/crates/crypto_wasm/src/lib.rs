@@ -1,8 +1,7 @@
-//! WebAssembly bindings for client-side resource encryption.
+//! WebAssembly runtime for client-side resource encryption.
 //!
-//! This crate provides a browser-compatible interface to crypto_core.
-//! Cryptographic operations and encrypted persistence formats remain
-//! implemented in the platform-independent core.
+//! Provides in-memory vault management, persistent vault
+//! lifecycle orchestration and browser-facing bindings.
 
 #![forbid(unsafe_code)]
 
@@ -10,10 +9,19 @@ pub mod bindings;
 pub mod error;
 pub mod vault;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod persistent_vault;
+
 pub use bindings::WasmVault;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use persistent_vault::{PersistentVault, PersistentVaultStatus};
 
 use crypto_core::context::FORMAT_VERSION;
 use wasm_bindgen::prelude::*;
+
+#[cfg(all(test, target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 /// Returns the resource encryption persistence format version.
 #[wasm_bindgen]

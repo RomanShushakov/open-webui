@@ -194,9 +194,13 @@ name = "crypto_wasm"
 version = "0.1.0"
 dependencies = [
  "crypto_core",
+ "crypto_storage",
+ "js-sys",
  "thiserror",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
  "zeroize",
 ]
 

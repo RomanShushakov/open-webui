@@ -3,6 +3,9 @@
 use crypto_core::error::CryptoError;
 use thiserror::Error;
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use crypto_storage::error::StorageError;
+
 #[derive(Debug, Error)]
 pub enum VaultError {
     #[error("A vault is already configured")]
@@ -25,6 +28,14 @@ pub enum VaultError {
 
     #[error("Invalid resource identifier")]
     InvalidResourceId,
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[error("The persistent vault is not initialized")]
+    NotInitialized,
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
 
 pub type VaultResult<T> = Result<T, VaultError>;

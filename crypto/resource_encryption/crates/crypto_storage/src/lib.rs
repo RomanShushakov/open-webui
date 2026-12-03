@@ -10,8 +10,7 @@ pub mod schema;
 pub mod indexed_db;
 
 #[cfg(all(test, target_arch = "wasm32", target_os = "unknown"))]
-wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-// wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 pub use error::{StorageError, StorageResult};
 pub use record::VaultRecord;

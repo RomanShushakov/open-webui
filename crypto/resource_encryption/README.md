@@ -351,7 +351,7 @@ Concurrency and generation tests use independent IndexedDB connections. Concurre
 
 Generation checks prevent the ABA scenario in which a deleted vault is recreated with the same vault_id and revision. The generation identifier distinguishes local installations; it is not cryptographic rollback protection. Repeated creation tests check observed generation uniqueness, not mathematical uniqueness.
 
-Concurrency tests reuse valid encrypted envelope fixtures generated with the default KDF parameters to reduce repeated Argon2id work. The retry test verifies storage-level conflict recovery using a valid replacement envelope; cryptographic recovery from the winning envelope remains part of Phase 3B. 
+Concurrency tests reuse valid encrypted envelope fixtures generated with the default KDF parameters to reduce repeated Argon2id work. The retry test verifies storage-level conflict recovery using a valid replacement envelope; cryptographic recovery from the winning envelope remains part of Phase 3B.
 
 Tests exercise multiple connections within one execution context, separately in Window and dedicated Worker configurations. Simultaneous access across distinct tabs or workers is not yet verified. Storage recreation from a valid record is not end-to-end cryptographic backup restoration.
 
