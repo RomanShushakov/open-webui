@@ -33,7 +33,7 @@ thread_local! {
 }
 
 /// Generate an independent temporary database name.
-fn temporary_database_name() -> String {
+pub(super) fn temporary_database_name() -> String {
     let sequence = DATABASE_SEQUENCE.with(|sequence| {
         let next = sequence.get() + 1;
         sequence.set(next);
@@ -52,7 +52,7 @@ fn temporary_database_name() -> String {
 ///
 /// A blocked deletion indicates that a database
 /// connection may not have been closed correctly.
-async fn delete_database(database_name: &str) -> StorageResult<()> {
+pub(super) async fn delete_database(database_name: &str) -> StorageResult<()> {
     let factory = indexed_db_factory()?;
 
     let request = factory

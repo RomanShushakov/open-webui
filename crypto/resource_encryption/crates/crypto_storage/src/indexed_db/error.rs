@@ -29,3 +29,20 @@ pub(super) fn map_open_error(error: &JsValue) -> StorageError {
         _ => StorageError::StorageFailed("Unable to open IndexedDB database"),
     }
 }
+
+/// Translate a browser transaction or request error.
+pub(super) fn map_transaction_error(error: &JsValue) -> StorageError {
+    let Some(exception) = error.dyn_ref::<DomException>() else {
+        return StorageError::StorageFailed("IndexedDB transaction failed");
+    };
+    match exception.name().as_str() {
+        "ConstraintError" => StorageError::VaultAlreadyExists,
+        "InvalidStateError" => StorageError::StorageNotOpen("IndexedDB connection is unavailable"),
+        "SecurityError" | "NotSupportedError" => {
+            StorageError::StorageUnavailable("IndexedDB is unavailable")
+        }
+        "QuotaExceededError" => StorageError::StorageFailed("IndexedDB storage quota exceeded"),
+        "AbortError" => StorageError::StorageFailed("IndexedDB transaction aborted"),
+        _ => StorageError::StorageFailed("IndexedDB transaction failed"),
+    }
+}

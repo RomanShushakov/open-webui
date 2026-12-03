@@ -67,10 +67,10 @@ cargo test -p crypto_storage --locked
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected results at the Phase 3A.4 checkpoint:
+Expected results at the Phase 3A.5 checkpoint:
 
 - Native storage tests: 98 passed.
-- WASM storage tests: 62 passed, including 13 IndexedDB integration tests.
+- WASM storage tests: 116 passed (62 connection-related tests, 24 record codec tests, 10 transaction tests and 20 vault storage tests).
 - Full native workspace: 304 passed (128 core, 98 storage, 78 WASM runtime).
 
 The WASM command executes tests annotated with wasm_bindgen_test. The existing native test annotations are unchanged. A successful cargo check with --tests only verifies compilation, not execution.
@@ -79,7 +79,7 @@ Troubleshooting:
 
 - Exec format error: verify that Cargo loads .cargo/config.toml and that wasm-bindgen-test-runner is on PATH.
 - Missing WebDriver: verify GECKODRIVER and run the driver with --version.
-- Zero WASM tests: verify test annotations and the browser test configuration in crypto_storage/src/lib.rs.
+- Zero WASM tests: verify source paths, module registration, test annotations and the browser test configuration in crates/crypto_storage/src/lib.rs. If the compiled artifact appears stale, run cargo clean -p crypto_storage --target wasm32-unknown-unknown and repeat the test command.
 - A missing webdriver.json message is informational when default browser capabilities work.
 
 ### Dedicated Worker verification
@@ -98,7 +98,7 @@ cargo fmt --all
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected: 62 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
+Expected: 116 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
 
 ```bash
 git diff -- crates/crypto_storage/src/lib.rs
@@ -116,7 +116,17 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- c
 
 Expected: 27 connection manager, 10 opening waiter and 13 IndexedDB integration tests respectively. The full WASM suite also includes six opening state and six connection state tests.
 
-The final checkpoint passed 366 distinct Rust tests, with 428 executions across native, Window and dedicated Worker configurations. Transactional CRUD and integration with the application worker remain pending.
+### Targeted transactional persistence regression
+
+```bash
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- record_codec
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- transaction_tests
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests
+```
+
+Expected: 24 record codec, 10 transaction and 20 vault storage tests respectively. Transaction tests include caller cancellation before submission and after submission, with commit, rollback and captured-resource cleanup checks.
+
+The Phase 3A.5 checkpoint passed 420 distinct Rust tests, with 536 successful executions across native, Window and dedicated Worker configurations. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. The release build and JavaScript suites remain separate verification steps and were not rerun at this checkpoint. Advanced concurrency, transaction integrity and application worker integration remain pending.
 
 ## Generate browser bindings
 
@@ -182,7 +192,7 @@ git add -- .
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-git commit -m "complete rust indexeddb connection management"
+git commit -m "implement transactional rust vault persistence"
 git push
 git status
 git log -1 --oneline
