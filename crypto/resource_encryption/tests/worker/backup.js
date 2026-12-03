@@ -13,6 +13,36 @@ const button = document.getElementById("run");
 const encoder = new TextEncoder();
 
 
+const databases = new Set();
+
+function createClient() {
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
+  databases.add(databaseName);
+  return client;
+}
+
+async function initializeClient(client) {
+  await client.ready();
+  await client.initialize();
+}
+
+async function cleanupDatabases() {
+  for (const name of databases) {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("Test database deletion blocked"));
+    });
+    databases.delete(name);
+  }
+}
+
+
 function log(message) {
   output.textContent += `${message}\n`;
 }
@@ -120,8 +150,8 @@ async function runBackupTests() {
   log("BACKUP EXPORT AND IMPORT TESTS");
   log("");
 
-  const original = new ResourceEncryptionClient();
-  const restored = new ResourceEncryptionClient();
+  const original = createClient();
+  const restored = createClient();
 
   const passphrase =
     "worker-backup-test-passphrase";
@@ -133,17 +163,17 @@ async function runBackupTests() {
 
   try {
     await Promise.all([
-      original.ready(),
-      restored.ready()
+      initializeClient(original),
+      initializeClient(restored)
     ]);
 
     await expectError(
       "Reject backup export from empty vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_NOT_CONFIGURED,
       () => original.exportBackup()
     );
 
-    const masterEnvelope = await measure(
+    const created = await measure(
       "Create original vault",
       () => withBytes(
         passphrase,
@@ -169,8 +199,8 @@ async function runBackupTests() {
     );
 
     assert(
-      backup === masterEnvelope,
-      "Backup differs from master envelope"
+      created === null,
+      "Create must return null"
     );
 
     assert(
@@ -187,7 +217,7 @@ async function runBackupTests() {
 
     await expectError(
       "Reject import into configured vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_ALREADY_CONFIGURED,
       () => withBytes(
         passphrase,
         bytes => original.importBackup(
@@ -208,7 +238,7 @@ async function runBackupTests() {
 
     await expectError(
       "Reject malformed backup",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.INVALID_ENVELOPE,
       () => withBytes(
         passphrase,
         bytes => restored.importBackup(
@@ -220,7 +250,7 @@ async function runBackupTests() {
 
     await expectError(
       "Reject incorrect backup passphrase",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         "incorrect-passphrase",
         bytes => restored.importBackup(
@@ -264,8 +294,8 @@ async function runBackupTests() {
     );
 
     assert(
-      await restored.exportEnvelope() ===
-      masterEnvelope,
+      await restored.exportBackup() ===
+      backup,
       "Restored master envelope mismatch"
     );
 
@@ -304,7 +334,7 @@ async function runPassphraseTests() {
   log("PASSPHRASE CHANGE TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const client = createClient();
 
   const oldPassphrase =
     "original-worker-passphrase";
@@ -317,13 +347,15 @@ async function runPassphraseTests() {
   );
 
   try {
-    await client.ready();
+    await initializeClient(client);
 
-    const originalEnvelope = await withBytes(
+    const created = await withBytes(
       oldPassphrase,
       bytes => client.create(bytes)
     );
 
+    assert(created === null, "Create must return null");
+    const originalEnvelope = await client.exportBackup();
     const vaultId = await client.vaultId();
 
     const resourceEnvelope =
@@ -338,7 +370,7 @@ async function runPassphraseTests() {
 
     await expectError(
       "Reject incorrect current passphrase",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         "incorrect-passphrase",
         current => withBytes(
@@ -357,7 +389,7 @@ async function runPassphraseTests() {
     );
 
     assert(
-      await client.exportEnvelope() ===
+      await client.exportBackup() ===
       originalEnvelope,
       "Failed change altered master envelope"
     );
@@ -380,7 +412,7 @@ async function runPassphraseTests() {
 
     await expectError(
       "Reject passphrase change with locked vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_LOCKED,
       () => withBytes(
         oldPassphrase,
         current => withBytes(
@@ -398,7 +430,7 @@ async function runPassphraseTests() {
       bytes => client.unlock(bytes)
     );
 
-    const updatedEnvelope = await measure(
+    const changed = await measure(
       "Change vault passphrase",
       () => withBytes(
         oldPassphrase,
@@ -412,6 +444,8 @@ async function runPassphraseTests() {
       )
     );
 
+    assert(changed === null, "Change must return null");
+    const updatedEnvelope = await client.exportBackup();
     const before = JSON.parse(
       originalEnvelope
     );
@@ -450,7 +484,7 @@ async function runPassphraseTests() {
     );
 
     assert(
-      await client.exportEnvelope() ===
+      await client.exportBackup() ===
       updatedEnvelope,
       "Updated envelope was not retained"
     );
@@ -467,11 +501,14 @@ async function runPassphraseTests() {
 
     log("[PASS] Existing resource remains decryptable");
 
-    await client.lock();
+    await client.close();
+    await client.initialize();
+    assert(await client.status() === "locked", "Reopened vault must be locked");
+    assert(await client.exportBackup() === updatedEnvelope, "Committed backup lost");
 
     await expectError(
       "Reject old passphrase after change",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         oldPassphrase,
         bytes => client.unlock(bytes)
@@ -511,9 +548,9 @@ async function runBackupRevisionTests() {
   log("BACKUP REVISION RECOVERY TESTS");
   log("");
 
-  const original = new ResourceEncryptionClient();
-  const previous = new ResourceEncryptionClient();
-  const updated = new ResourceEncryptionClient();
+  const original = createClient();
+  const previous = createClient();
+  const updated = createClient();
 
   const oldPassphrase =
     "previous-backup-passphrase";
@@ -527,9 +564,9 @@ async function runBackupRevisionTests() {
 
   try {
     await Promise.all([
-      original.ready(),
-      previous.ready(),
-      updated.ready()
+      initializeClient(original),
+      initializeClient(previous),
+      initializeClient(updated)
     ]);
 
     await withBytes(
@@ -576,7 +613,7 @@ async function runBackupRevisionTests() {
 
     await expectError(
       "Reject old passphrase for updated backup",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         oldPassphrase,
         bytes => updated.importBackup(
@@ -588,7 +625,7 @@ async function runBackupRevisionTests() {
 
     await expectError(
       "Reject new passphrase for previous backup",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         newPassphrase,
         bytes => previous.importBackup(
@@ -689,7 +726,13 @@ async function runTests() {
     log(`[FAIL] ${error.message}`);
 
   } finally {
-    button.disabled = false;
+    try {
+      await cleanupDatabases();
+    } catch (error) {
+      log(`[FAIL] Database cleanup: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
   }
 }
 

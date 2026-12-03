@@ -12,7 +12,8 @@ pub mod vault;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub mod persistent_vault;
 
-pub use bindings::WasmVault;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use bindings::WasmPersistentVault;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use persistent_vault::{PersistentVault, PersistentVaultStatus};

@@ -8,6 +8,7 @@ import {
   WorkerEvent,
   MAX_RESOURCE_CONTENT_SIZE,
 
+  createConfiguration,
   createRequest,
   validateResponse
 } from "../../browser/protocol.js";
@@ -17,6 +18,16 @@ const output = document.getElementById("output");
 const button = document.getElementById("run");
 
 const encoder = new TextEncoder();
+
+
+function deleteDatabase(databaseName) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(databaseName);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Test database deletion blocked"));
+  });
+}
 
 
 function log(message) {
@@ -154,10 +165,15 @@ async function runOwnershipTests() {
   log("BUFFER OWNERSHIP TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "worker-buffer-passphrase",
@@ -289,6 +305,7 @@ async function runOwnershipTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -306,10 +323,15 @@ async function runSharedBufferTests() {
     return;
   }
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "shared-buffer-test-passphrase",
@@ -367,6 +389,7 @@ async function runSharedBufferTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -375,6 +398,7 @@ async function runTransferTests() {
   log("DIRECT WORKER TRANSFER TESTS");
   log("");
 
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
   const worker = new Worker(
     new URL(
       "../../browser/resource_encryption.worker.js",
@@ -482,7 +506,13 @@ async function runTransferTests() {
         onError
       );
 
-      if (request !== null) {
+      if (request === null) {
+        try {
+          worker.postMessage(createConfiguration("test-account", databaseName));
+        } catch (error) {
+          finish(error);
+        }
+      } else {
         try {
           worker.postMessage(
             request,
@@ -497,6 +527,7 @@ async function runTransferTests() {
 
   try {
     await exchange();
+    await exchange(createRequest(nextId++, Operation.INITIALIZE, []));
 
     const passphrase = encoder.encode(
       "direct-transfer-passphrase"
@@ -596,6 +627,7 @@ async function runTransferTests() {
 
   } finally {
     worker.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -604,7 +636,11 @@ async function runLargeResourceTests() {
   log("LARGE RESOURCE BENCHMARKS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   const sizes = [
     1024,
@@ -619,6 +655,7 @@ async function runLargeResourceTests() {
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "worker-benchmark-passphrase",
@@ -773,6 +810,7 @@ async function runLargeResourceTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 

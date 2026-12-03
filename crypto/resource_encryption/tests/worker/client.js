@@ -55,7 +55,11 @@ async function runTests() {
   output.textContent = "";
   button.disabled = true;
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource_encryption_client_test_${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "client-test",
+    databaseName
+  });
 
   const passphrase = encoder.encode(
     "async-client-test-passphrase"
@@ -76,6 +80,13 @@ async function runTests() {
       "Client is not ready"
     );
 
+    assert(
+      await client.status() === "uninitialized",
+      "Worker readiness must not initialize storage"
+    );
+
+    await measure("Initialize persistent vault", () => client.initialize());
+
     const version = await client.libraryVersion();
 
     const format = await client.formatVersion();
@@ -90,10 +101,14 @@ async function runTests() {
 
     log("[PASS] Empty vault");
 
-    const masterEnvelope = await measure(
+    const createResult = await measure(
       "Create vault",
       () => client.create(passphrase)
     );
+
+    assert(createResult === null, "Expected null create result");
+
+    const masterEnvelope = await client.exportBackup();
 
     assert(
       passphrase.byteLength > 0,
@@ -164,7 +179,7 @@ async function runTests() {
     );
 
     assert(
-      error.code === "OPERATION_FAILED",
+      error.code === "VAULT_LOCKED",
       "Unexpected operation error code"
     );
 
@@ -186,7 +201,7 @@ async function runTests() {
     );
 
     assert(
-      await client.exportEnvelope() ===
+      await client.exportBackup() ===
       masterEnvelope,
       "Master envelope changed"
     );
@@ -209,7 +224,21 @@ async function runTests() {
 
     log("[PASS] Concurrent request correlation");
 
-    await client.lock();
+    await client.close();
+    assert(await client.status() === "uninitialized", "Expected closed vault");
+    assert(client.state === "ready", "Close terminated client");
+    await client.initialize();
+    assert(await client.status() === "locked", "Expected persisted locked vault");
+    assert(await client.vaultId() === vaultId, "Persisted identity changed");
+    await client.unlock(passphrase);
+    const reopened = await client.decryptResource("chat", resourceId, envelope);
+    try {
+      assert(decoder.decode(reopened) === decoder.decode(content), "Reopened content mismatch");
+    } finally {
+      reopened.fill(0);
+    }
+    log("[PASS] Close and reopen persistent vault");
+    await client.close();
 
     client.terminate();
 
@@ -243,7 +272,18 @@ async function runTests() {
 
     client.terminate();
 
-    button.disabled = false;
+    try {
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.deleteDatabase(databaseName);
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error);
+        request.onblocked = () => reject(new Error("Test database deletion blocked"));
+      });
+    } catch (error) {
+      log(`[FAIL] Database cleanup: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
   }
 }
 

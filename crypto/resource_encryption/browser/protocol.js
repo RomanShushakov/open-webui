@@ -4,7 +4,11 @@
  * Independent of Open WebUI and frontend frameworks.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+
+export const DEFAULT_DATABASE_NAME = "resource_encryption";
+export const MAX_ACCOUNT_ID_LENGTH = 256;
+export const MAX_DATABASE_NAME_LENGTH = 256;
 
 export const MAX_PASSPHRASE_SIZE = 4096;
 
@@ -27,13 +31,11 @@ export const Operation = Object.freeze({
   STATUS: "status",
   VAULT_ID: "vault_id",
 
+  INITIALIZE: "initialize",
   CREATE: "create",
-  LOAD: "load",
   UNLOCK: "unlock",
   LOCK: "lock",
-  RESET: "reset",
-
-  EXPORT_ENVELOPE: "export_envelope",
+  CLOSE: "close",
 
   ENCRYPT_RESOURCE: "encrypt_resource",
   DECRYPT_RESOURCE: "decrypt_resource",
@@ -58,7 +60,50 @@ export const ErrorCode = Object.freeze({
   WORKER_FAILED: "WORKER_FAILED",
   WORKER_TERMINATED: "WORKER_TERMINATED",
 
-  RESOURCE_LIMIT_EXCEEDED: "RESOURCE_LIMIT_EXCEEDED"
+  RESOURCE_LIMIT_EXCEEDED: "RESOURCE_LIMIT_EXCEEDED",
+
+  RANDOM_GENERATION_FAILED: "RANDOM_GENERATION_FAILED",
+  ENCRYPTION_FAILED: "ENCRYPTION_FAILED",
+  DECRYPTION_FAILED: "DECRYPTION_FAILED",
+  EMPTY_PASSPHRASE: "EMPTY_PASSPHRASE",
+  INVALID_KDF_PARAMETERS: "INVALID_KDF_PARAMETERS",
+  KEY_DERIVATION_FAILED: "KEY_DERIVATION_FAILED",
+  INVALID_KEY_LENGTH: "INVALID_KEY_LENGTH",
+  INVALID_WRAPPING_CONTEXT: "INVALID_WRAPPING_CONTEXT",
+  INVALID_ENCODING: "INVALID_ENCODING",
+  INVALID_DECODED_LENGTH: "INVALID_DECODED_LENGTH",
+  ENCODING_SIZE_LIMIT_EXCEEDED: "ENCODING_SIZE_LIMIT_EXCEEDED",
+  INVALID_IDENTIFIER: "INVALID_IDENTIFIER",
+  UNSUPPORTED_FORMAT_VERSION: "UNSUPPORTED_FORMAT_VERSION",
+  RESOURCE_IDENTITY_MISMATCH: "RESOURCE_IDENTITY_MISMATCH",
+  SERIALIZATION_FAILED: "SERIALIZATION_FAILED",
+  INVALID_ENVELOPE: "INVALID_ENVELOPE",
+  ENVELOPE_SIZE_LIMIT_EXCEEDED: "ENVELOPE_SIZE_LIMIT_EXCEEDED",
+  UNSUPPORTED_ALGORITHM: "UNSUPPORTED_ALGORITHM",
+  VAULT_IDENTITY_MISMATCH: "VAULT_IDENTITY_MISMATCH",
+  RESOURCE_SIZE_LIMIT_EXCEEDED: "RESOURCE_SIZE_LIMIT_EXCEEDED",
+  INVALID_ARGUMENT: "INVALID_ARGUMENT",
+  INVALID_RECORD: "INVALID_RECORD",
+  UNSUPPORTED_SCHEMA: "UNSUPPORTED_SCHEMA",
+  STORAGE_UNAVAILABLE: "STORAGE_UNAVAILABLE",
+  STORAGE_NOT_OPEN: "STORAGE_NOT_OPEN",
+  STORAGE_BLOCKED: "STORAGE_BLOCKED",
+  STORAGE_FAILED: "STORAGE_FAILED",
+  VAULT_ALREADY_EXISTS: "VAULT_ALREADY_EXISTS",
+  VAULT_NOT_FOUND: "VAULT_NOT_FOUND",
+  VAULT_CONFLICT: "VAULT_CONFLICT",
+  VAULT_ALREADY_CONFIGURED: "VAULT_ALREADY_CONFIGURED",
+  VAULT_NOT_CONFIGURED: "VAULT_NOT_CONFIGURED",
+  VAULT_LOCKED: "VAULT_LOCKED",
+  VAULT_ALREADY_UNLOCKED: "VAULT_ALREADY_UNLOCKED",
+  INVALID_RESOURCE_TYPE: "INVALID_RESOURCE_TYPE",
+  INVALID_RESOURCE_ID: "INVALID_RESOURCE_ID",
+  VAULT_NOT_INITIALIZED: "VAULT_NOT_INITIALIZED"
+});
+
+
+export const ClientEvent = Object.freeze({
+  CONFIGURE: "configure"
 });
 
 
@@ -168,7 +213,8 @@ function validateResourceType(value) {
 function validateResourceId(value) {
   if (
     typeof value !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) ||
+    value === "00000000-0000-0000-0000-000000000000"
   ) {
     invalidArguments(
       "Invalid resource identifier"
@@ -196,8 +242,8 @@ export function validateOperationArguments(
     case Operation.STATUS:
     case Operation.VAULT_ID:
     case Operation.LOCK:
-    case Operation.RESET:
-    case Operation.EXPORT_ENVELOPE:
+    case Operation.CLOSE:
+    case Operation.INITIALIZE:
     case Operation.EXPORT_BACKUP:
       validateArgumentCount(args, 0);
       break;
@@ -206,16 +252,6 @@ export function validateOperationArguments(
     case Operation.UNLOCK:
       validateArgumentCount(args, 1);
       validatePassphrase(args[0]);
-      break;
-
-    case Operation.LOAD:
-      validateArgumentCount(args, 1);
-
-      validateEnvelope(
-        args[0],
-        MAX_MASTER_ENVELOPE_SIZE
-      );
-
       break;
 
     case Operation.ENCRYPT_RESOURCE:
@@ -297,6 +333,93 @@ function isValidRequestId(value) {
     Number.isSafeInteger(value) &&
     value > 0
   );
+}
+
+
+/** Validate a one-time Worker configuration message. */
+export function validateConfiguration(message) {
+  if (!isRecord(message) || message.event !== ClientEvent.CONFIGURE) {
+    throw new ProtocolError(ErrorCode.INVALID_REQUEST, "Invalid configuration message");
+  }
+
+  if (message.version !== PROTOCOL_VERSION) {
+    throw new ProtocolError(ErrorCode.UNSUPPORTED_VERSION, "Unsupported protocol version");
+  }
+
+  validateIdentifier(message.accountId, MAX_ACCOUNT_ID_LENGTH, "account identifier");
+  validateIdentifier(message.databaseName, MAX_DATABASE_NAME_LENGTH, "database name");
+
+  return message;
+}
+
+
+function validateIdentifier(value, maximumLength, name) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > maximumLength ||
+    value.trim() !== value ||
+    /[\uD800-\uDFFF]/u.test(value)
+  ) {
+    invalidArguments(`Invalid ${name}`);
+  }
+}
+
+
+export function createConfiguration(accountId, databaseName = DEFAULT_DATABASE_NAME) {
+  return validateConfiguration({
+    version: PROTOCOL_VERSION,
+    event: ClientEvent.CONFIGURE,
+    accountId,
+    databaseName
+  });
+}
+
+
+const RUNTIME_ERROR_CODES = new Set([
+  ErrorCode.RANDOM_GENERATION_FAILED,
+  ErrorCode.ENCRYPTION_FAILED,
+  ErrorCode.DECRYPTION_FAILED,
+  ErrorCode.EMPTY_PASSPHRASE,
+  ErrorCode.INVALID_KDF_PARAMETERS,
+  ErrorCode.KEY_DERIVATION_FAILED,
+  ErrorCode.INVALID_KEY_LENGTH,
+  ErrorCode.INVALID_WRAPPING_CONTEXT,
+  ErrorCode.INVALID_ENCODING,
+  ErrorCode.INVALID_DECODED_LENGTH,
+  ErrorCode.ENCODING_SIZE_LIMIT_EXCEEDED,
+  ErrorCode.INVALID_IDENTIFIER,
+  ErrorCode.UNSUPPORTED_FORMAT_VERSION,
+  ErrorCode.RESOURCE_IDENTITY_MISMATCH,
+  ErrorCode.SERIALIZATION_FAILED,
+  ErrorCode.INVALID_ENVELOPE,
+  ErrorCode.ENVELOPE_SIZE_LIMIT_EXCEEDED,
+  ErrorCode.UNSUPPORTED_ALGORITHM,
+  ErrorCode.VAULT_IDENTITY_MISMATCH,
+  ErrorCode.RESOURCE_SIZE_LIMIT_EXCEEDED,
+  ErrorCode.INVALID_ARGUMENT,
+  ErrorCode.INVALID_RECORD,
+  ErrorCode.UNSUPPORTED_SCHEMA,
+  ErrorCode.STORAGE_UNAVAILABLE,
+  ErrorCode.STORAGE_NOT_OPEN,
+  ErrorCode.STORAGE_BLOCKED,
+  ErrorCode.STORAGE_FAILED,
+  ErrorCode.VAULT_ALREADY_EXISTS,
+  ErrorCode.VAULT_NOT_FOUND,
+  ErrorCode.VAULT_CONFLICT,
+  ErrorCode.VAULT_ALREADY_CONFIGURED,
+  ErrorCode.VAULT_NOT_CONFIGURED,
+  ErrorCode.VAULT_LOCKED,
+  ErrorCode.VAULT_ALREADY_UNLOCKED,
+  ErrorCode.INVALID_RESOURCE_TYPE,
+  ErrorCode.INVALID_RESOURCE_ID,
+  ErrorCode.VAULT_NOT_INITIALIZED
+]);
+
+
+/** Identify structured errors emitted by the Rust runtime. */
+export function isRuntimeErrorCode(code) {
+  return RUNTIME_ERROR_CODES.has(code);
 }
 
 
@@ -535,6 +658,7 @@ export function validateOperationResult(
 
     case Operation.STATUS:
       if (
+        result !== "uninitialized" &&
         result !== "empty" &&
         result !== "locked" &&
         result !== "unlocked"
@@ -559,10 +683,12 @@ export function validateOperationResult(
 
       break;
 
-    case Operation.LOAD:
+    case Operation.INITIALIZE:
+    case Operation.CREATE:
+    case Operation.CHANGE_PASSPHRASE:
     case Operation.UNLOCK:
     case Operation.LOCK:
-    case Operation.RESET:
+    case Operation.CLOSE:
     case Operation.IMPORT_BACKUP:
       if (result !== null) {
         invalidResult();
@@ -570,10 +696,7 @@ export function validateOperationResult(
 
       break;
 
-    case Operation.CREATE:
-    case Operation.EXPORT_ENVELOPE:
     case Operation.EXPORT_BACKUP:
-    case Operation.CHANGE_PASSPHRASE:
       if (
         typeof result !== "string" ||
         result.length === 0 ||

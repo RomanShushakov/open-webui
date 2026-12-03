@@ -11,6 +11,7 @@ import {
   WorkerEvent,
   ProtocolError,
 
+  createConfiguration,
   createRequest,
   validateResponse,
   validateOperationResult
@@ -65,6 +66,9 @@ export class ResourceEncryptionClient {
 
 
   constructor({
+    accountId,
+    databaseName,
+
     initializationTimeout =
     DEFAULT_INITIALIZATION_TIMEOUT,
 
@@ -81,6 +85,11 @@ export class ResourceEncryptionClient {
         "Invalid worker timeout"
       );
     }
+
+    const configuration = createConfiguration(
+      accountId,
+      databaseName
+    );
 
     this.#operationTimeout = operationTimeout;
 
@@ -143,6 +152,8 @@ export class ResourceEncryptionClient {
         ),
         initializationTimeout
       );
+
+      this.#worker.postMessage(configuration);
 
     } catch {
       this.#fail(
@@ -559,17 +570,16 @@ export class ResourceEncryptionClient {
 
   // Vault lifecycle.
 
+  initialize() {
+    return this.#request(
+      Operation.INITIALIZE
+    );
+  }
+
   create(passphrase) {
     return this.#request(
       Operation.CREATE,
       [passphrase]
-    );
-  }
-
-  load(envelope) {
-    return this.#request(
-      Operation.LOAD,
-      [envelope]
     );
   }
 
@@ -586,15 +596,9 @@ export class ResourceEncryptionClient {
     );
   }
 
-  reset() {
+  close() {
     return this.#request(
-      Operation.RESET
-    );
-  }
-
-  exportEnvelope() {
-    return this.#request(
-      Operation.EXPORT_ENVELOPE
+      Operation.CLOSE
     );
   }
 

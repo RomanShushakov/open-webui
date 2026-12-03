@@ -10,6 +10,9 @@ import {
   ErrorCode,
   ProtocolError,
 
+  createConfiguration,
+  validateConfiguration,
+  isRuntimeErrorCode,
   createRequest,
   validateRequest,
 
@@ -289,6 +292,7 @@ test("rejects unknown worker event", () => {
 
 test("validates vault status results", () => {
   for (const status of [
+    "uninitialized",
     "empty",
     "locked",
     "unlocked"
@@ -405,10 +409,12 @@ test("validates vault identity results", () => {
 
 test("validates void operation results", () => {
   for (const operation of [
-    Operation.LOAD,
+    Operation.INITIALIZE,
+    Operation.CREATE,
+    Operation.CHANGE_PASSPHRASE,
     Operation.UNLOCK,
     Operation.LOCK,
-    Operation.RESET,
+    Operation.CLOSE,
     Operation.IMPORT_BACKUP
   ]) {
     assert.equal(
@@ -432,10 +438,7 @@ test("validates void operation results", () => {
 
 test("validates master envelope result types", () => {
   for (const operation of [
-    Operation.CREATE,
-    Operation.EXPORT_ENVELOPE,
-    Operation.EXPORT_BACKUP,
-    Operation.CHANGE_PASSPHRASE
+    Operation.EXPORT_BACKUP
   ]) {
     assert.equal(
       validateOperationResult(
@@ -553,4 +556,97 @@ test("rejects unknown operation result validation", () => {
     ),
     ErrorCode.INVALID_RESPONSE
   );
+});
+
+
+test("uses protocol version two", () => {
+  assert.equal(PROTOCOL_VERSION, 2);
+});
+
+test("creates default and custom configuration", () => {
+  assert.deepEqual(createConfiguration("account-1"), {
+    version: 2, event: "configure", accountId: "account-1",
+    databaseName: "resource_encryption"
+  });
+  const custom = createConfiguration("account-2", "custom-db");
+  assert.equal(validateConfiguration(custom), custom);
+});
+
+test("rejects invalid configuration identifiers", () => {
+  for (const value of [null, 1, "", " a", "a ", "a".repeat(257), "\ud800"]) {
+    expectProtocolError(() => createConfiguration(value), ErrorCode.INVALID_ARGUMENTS);
+    expectProtocolError(() => createConfiguration("account", value), ErrorCode.INVALID_ARGUMENTS);
+  }
+});
+
+test("accepts valid UTF-16 identifier boundaries", () => {
+  assert.equal(createConfiguration("\u{1F600}".repeat(128)).accountId.length, 256);
+  expectProtocolError(() => createConfiguration("\u{1F600}".repeat(129)), ErrorCode.INVALID_ARGUMENTS);
+});
+
+test("rejects malformed or outdated configuration", () => {
+  expectProtocolError(() => validateConfiguration(null), ErrorCode.INVALID_REQUEST);
+  expectProtocolError(() => validateConfiguration({...createConfiguration("a"), version: 1}), ErrorCode.UNSUPPORTED_VERSION);
+  expectProtocolError(() => validateConfiguration({...createConfiguration("a"), event: "ready"}), ErrorCode.INVALID_REQUEST);
+});
+
+test("rejects removed operations", () => {
+  for (const operation of ["load", "reset", "export_envelope"]) {
+    expectProtocolError(() => createRequest(1, operation), ErrorCode.UNKNOWN_OPERATION);
+  }
+});
+
+test("validates persistent lifecycle requests", () => {
+  for (const operation of [Operation.INITIALIZE, Operation.CLOSE]) {
+    assert.deepEqual(createRequest(1, operation).args, []);
+    expectProtocolError(() => createRequest(1, operation, ["account"]), ErrorCode.INVALID_ARGUMENTS);
+  }
+});
+
+test("rejects noncanonical and nil resource identifiers", () => {
+  for (const id of ["550E8400-E29B-41D4-A716-446655440000", "00000000-0000-0000-0000-000000000000"]) {
+    expectProtocolError(() => createRequest(1, Operation.DECRYPT_RESOURCE, ["chat", id, "{}"]), ErrorCode.INVALID_ARGUMENTS);
+  }
+});
+
+test("recognizes structured Rust error codes", () => {
+  assert.equal(isRuntimeErrorCode(ErrorCode.RANDOM_GENERATION_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.ENCRYPTION_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.DECRYPTION_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.EMPTY_PASSPHRASE), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_KDF_PARAMETERS), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.KEY_DERIVATION_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_KEY_LENGTH), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_WRAPPING_CONTEXT), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_ENCODING), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_DECODED_LENGTH), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.ENCODING_SIZE_LIMIT_EXCEEDED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_IDENTIFIER), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.UNSUPPORTED_FORMAT_VERSION), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.RESOURCE_IDENTITY_MISMATCH), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.SERIALIZATION_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_ENVELOPE), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.ENVELOPE_SIZE_LIMIT_EXCEEDED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.UNSUPPORTED_ALGORITHM), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_IDENTITY_MISMATCH), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.RESOURCE_SIZE_LIMIT_EXCEEDED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_ARGUMENT), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_RECORD), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.UNSUPPORTED_SCHEMA), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.STORAGE_UNAVAILABLE), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.STORAGE_NOT_OPEN), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.STORAGE_BLOCKED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.STORAGE_FAILED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_ALREADY_EXISTS), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_NOT_FOUND), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_CONFLICT), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_ALREADY_CONFIGURED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_NOT_CONFIGURED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_LOCKED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_ALREADY_UNLOCKED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_RESOURCE_TYPE), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.INVALID_RESOURCE_ID), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.VAULT_NOT_INITIALIZED), true);
+  assert.equal(isRuntimeErrorCode(ErrorCode.WORKER_FAILED), false);
+  assert.equal(isRuntimeErrorCode("unknown"), false);
 });

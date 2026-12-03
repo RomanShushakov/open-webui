@@ -3,7 +3,9 @@ import {
 } from "../../browser/resource_encryption.client.js";
 
 import {
+  ClientEvent,
   ErrorCode,
+  validateConfiguration,
   MAX_RESOURCE_CONTENT_SIZE,
   createReadyEvent,
   createSuccessResponse
@@ -14,6 +16,23 @@ const output = document.getElementById("output");
 const button = document.getElementById("run");
 
 const encoder = new TextEncoder();
+
+
+function createConfiguration() {
+  return {
+    accountId: "test-account",
+    databaseName: `resource_encryption_test_${crypto.randomUUID()}`
+  };
+}
+
+
+async function deleteDatabase(databaseName) {
+  await withDeadline(new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(databaseName);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  }));
+}
 
 
 function log(message) {
@@ -117,7 +136,8 @@ async function runInitializationTerminationTests() {
   log("INITIALIZATION TERMINATION TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const client = new ResourceEncryptionClient(configuration);
 
   try {
     const operations = [
@@ -179,6 +199,7 @@ async function runInitializationTerminationTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -187,10 +208,12 @@ async function runIdleTerminationTests() {
   log("IDLE WORKER TERMINATION TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const client = new ResourceEncryptionClient(configuration);
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "idle-termination-passphrase",
@@ -234,6 +257,7 @@ async function runIdleTerminationTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -242,7 +266,8 @@ async function runArgon2TerminationTests() {
   log("ARGON2ID TERMINATION TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const client = new ResourceEncryptionClient(configuration);
 
   const passphrase = encoder.encode(
     "argon2-termination-passphrase"
@@ -250,6 +275,7 @@ async function runArgon2TerminationTests() {
 
   try {
     await client.ready();
+    await client.initialize();
 
     let settled = false;
 
@@ -264,7 +290,7 @@ async function runArgon2TerminationTests() {
       creation,
       client.status(),
       client.vaultId(),
-      client.exportEnvelope()
+      client.exportBackup()
     ];
 
     const completion = Promise.allSettled(
@@ -316,6 +342,7 @@ async function runArgon2TerminationTests() {
   } finally {
     passphrase.fill(0);
     client.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -324,7 +351,8 @@ async function runResourceTerminationTests() {
   log("RESOURCE TERMINATION TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const client = new ResourceEncryptionClient(configuration);
 
   const data = new Uint8Array(
     MAX_RESOURCE_CONTENT_SIZE
@@ -334,6 +362,7 @@ async function runResourceTerminationTests() {
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "resource-termination-passphrase",
@@ -426,6 +455,7 @@ async function runResourceTerminationTests() {
   } finally {
     data.fill(0);
     client.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -449,11 +479,7 @@ class TestWorker extends EventTarget {
 
     TestWorker.instances.push(this);
 
-    if (this.mode !== "silent") {
-      queueMicrotask(() => {
-        this.emit(createReadyEvent());
-      });
-    }
+
   }
 
 
@@ -483,6 +509,16 @@ class TestWorker extends EventTarget {
         transfer: transfers
       }
     );
+
+    if (received.event === ClientEvent.CONFIGURE) {
+      validateConfiguration(received);
+
+      if (this.mode !== "silent") {
+        queueMicrotask(() => this.emit(createReadyEvent()));
+      }
+
+      return;
+    }
 
     // No real cryptographic processing occurs.
     for (const argument of received.args) {
@@ -546,6 +582,7 @@ async function runInitializationTimeoutTests() {
 
   await withTestWorker("silent", async () => {
     const client = new ResourceEncryptionClient({
+      ...createConfiguration(),
       initializationTimeout: 100
     });
 
@@ -610,6 +647,7 @@ async function runOperationTimeoutTests() {
 
   await withTestWorker("non-responsive", async () => {
     const client = new ResourceEncryptionClient({
+      ...createConfiguration(),
       operationTimeout: 100
     });
 
@@ -682,7 +720,7 @@ async function runInvalidResponseTests() {
   log("");
 
   await withTestWorker("invalid-result", async () => {
-    const client = new ResourceEncryptionClient();
+    const client = new ResourceEncryptionClient(createConfiguration());
 
     try {
       await client.ready();

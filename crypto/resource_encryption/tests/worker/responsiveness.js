@@ -17,6 +17,16 @@ const activity = document.getElementById("activity");
 const encoder = new TextEncoder();
 
 
+function deleteDatabase(databaseName) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(databaseName);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Test database deletion blocked"));
+  });
+}
+
+
 function log(message) {
   output.textContent += `${message}\n`;
 }
@@ -286,10 +296,15 @@ async function runResponsivenessTests() {
   log("MAIN-THREAD RESPONSIVENESS TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   try {
     await client.ready();
+    await client.initialize();
 
     // Establish an idle scheduling baseline.
     await measureResponsiveness(
@@ -398,6 +413,7 @@ async function runResponsivenessTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -406,7 +422,11 @@ async function runRequestLimitTests() {
   log("REQUEST COUNT ADMISSION TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   try {
     // Submit requests before awaiting initialization.
@@ -431,7 +451,7 @@ async function runRequestLimitTests() {
       results.every(
         result =>
           result.status === "fulfilled" &&
-          result.value === "empty"
+          result.value === "uninitialized"
       ),
       "An admitted request failed"
     );
@@ -439,13 +459,14 @@ async function runRequestLimitTests() {
     log("[PASS] All 32 admitted requests completed");
 
     assert(
-      await client.status() === "empty",
+      await client.status() === "uninitialized",
       "Request capacity was not restored"
     );
 
     log("[PASS] Request capacity restored");
 
     await client.ready();
+    await client.initialize();
 
     // Repeat with an initialized worker.
     const readyRequests = Array.from(
@@ -487,6 +508,7 @@ async function runRequestLimitTests() {
 
   } finally {
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -495,7 +517,11 @@ async function runInputBudgetTests() {
   log("INPUT MEMORY BUDGET TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   const data = generateData(
     MAX_RESOURCE_CONTENT_SIZE
@@ -503,6 +529,7 @@ async function runInputBudgetTests() {
 
   try {
     await client.ready();
+    await client.initialize();
 
     await withBytes(
       "input-budget-test-passphrase",
@@ -590,6 +617,7 @@ async function runInputBudgetTests() {
   } finally {
     data.fill(0);
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 
@@ -598,7 +626,11 @@ async function runReservationReleaseTests() {
   log("RESERVATION RELEASE TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
 
   const content = encoder.encode(
     "RESERVATION_RELEASE_TEST"
@@ -606,6 +638,7 @@ async function runReservationReleaseTests() {
 
   try {
     await client.ready();
+    await client.initialize();
 
     // Submit valid protocol requests that fail
     // because the vault is not configured.
@@ -623,7 +656,7 @@ async function runReservationReleaseTests() {
       } catch (error) {
         assert(
           error.code ===
-          ErrorCode.OPERATION_FAILED,
+          ErrorCode.VAULT_NOT_CONFIGURED,
           `Unexpected error: ${error.code}`
         );
       }
@@ -711,6 +744,7 @@ async function runReservationReleaseTests() {
   } finally {
     content.fill(0);
     client.terminate();
+    await deleteDatabase(databaseName);
   }
 }
 

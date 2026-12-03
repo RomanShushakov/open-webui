@@ -14,6 +14,23 @@ const button = document.getElementById("run");
 const encoder = new TextEncoder();
 
 
+function createConfiguration() {
+  return {
+    accountId: "test-account",
+    databaseName: `resource_encryption_test_${crypto.randomUUID()}`
+  };
+}
+
+
+async function deleteDatabase(databaseName) {
+  await withDeadline(new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(databaseName);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  }));
+}
+
+
 function log(message) {
   output.textContent += `${message}\n`;
 }
@@ -147,7 +164,8 @@ async function runWorkerRecreationTests() {
   const passphrase =
     "worker-recreation-passphrase";
 
-  const original = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const original = new ResourceEncryptionClient(configuration);
 
   let recovered = null;
 
@@ -175,13 +193,15 @@ async function runWorkerRecreationTests() {
 
   try {
     await original.ready();
+    await original.initialize();
 
-    const masterEnvelope = await withBytes(
+    await withBytes(
       passphrase,
       bytes => original.create(bytes)
     );
 
     const vaultId = await original.vaultId();
+    const originalBackup = await original.exportBackup();
 
     for (const resource of resources) {
       resource.envelope =
@@ -202,13 +222,13 @@ async function runWorkerRecreationTests() {
 
     log("[PASS] Original worker terminated");
 
-    recovered = new ResourceEncryptionClient();
+    recovered = new ResourceEncryptionClient(configuration);
 
     await recovered.ready();
 
     assert(
-      await recovered.status() === "empty",
-      "New worker unexpectedly contains a vault"
+      await recovered.status() === "uninitialized",
+      "New worker should start uninitialized"
     );
 
     assert(
@@ -216,11 +236,11 @@ async function runWorkerRecreationTests() {
       "New worker unexpectedly contains an identity"
     );
 
-    log("[PASS] New worker starts with empty vault");
+    log("[PASS] New worker starts uninitialized");
 
     await expectError(
-      "Reject resource access without master envelope",
-      ErrorCode.OPERATION_FAILED,
+      "Reject resource access before initialization",
+      ErrorCode.VAULT_NOT_INITIALIZED,
       () => recovered.decryptResource(
         resources[0].type,
         getResourceId(resources[0].envelope),
@@ -228,7 +248,7 @@ async function runWorkerRecreationTests() {
       )
     );
 
-    await recovered.load(masterEnvelope);
+    await recovered.initialize();
 
     assert(
       await recovered.status() === "locked",
@@ -244,7 +264,7 @@ async function runWorkerRecreationTests() {
 
     await expectError(
       "Reject resource access before unlock",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_LOCKED,
       () => recovered.decryptResource(
         resources[0].type,
         getResourceId(resources[0].envelope),
@@ -256,7 +276,7 @@ async function runWorkerRecreationTests() {
       "incorrect-recovery-passphrase",
       bytes => expectError(
         "Reject incorrect recovery passphrase",
-        ErrorCode.OPERATION_FAILED,
+        ErrorCode.DECRYPTION_FAILED,
         () => recovered.unlock(bytes)
       )
     );
@@ -297,12 +317,12 @@ async function runWorkerRecreationTests() {
     }
 
     assert(
-      await recovered.exportEnvelope() ===
-      masterEnvelope,
+      await recovered.exportBackup() ===
+      originalBackup,
       "Master envelope unexpectedly changed"
     );
 
-    log("[PASS] Original master envelope preserved");
+    log("[PASS] Original encrypted backup preserved");
 
     log("");
     log("ALL WORKER RECREATION TESTS PASSED");
@@ -310,10 +330,11 @@ async function runWorkerRecreationTests() {
   } finally {
     original.terminate();
     recovered?.terminate();
-
     for (const resource of resources) {
       resource.content.fill(0);
     }
+
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -329,12 +350,14 @@ async function runRepeatedRecreationTests() {
     "REPEATED_RECOVERY_RESOURCE_001"
   );
 
-  let client = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  let client = new ResourceEncryptionClient(configuration);
 
   try {
     await client.ready();
+    await client.initialize();
 
-    const masterEnvelope = await withBytes(
+    await withBytes(
       passphrase,
       bytes => client.create(bytes)
     );
@@ -354,16 +377,16 @@ async function runRepeatedRecreationTests() {
     for (let cycle = 1; cycle <= 3; cycle++) {
       client.terminate();
 
-      client = new ResourceEncryptionClient();
+      client = new ResourceEncryptionClient(configuration);
 
       await client.ready();
 
       assert(
-        await client.status() === "empty",
-        "New worker should start empty"
+        await client.status() === "uninitialized",
+        "New worker should start uninitialized"
       );
 
-      await client.load(masterEnvelope);
+      await client.initialize();
 
       await withBytes(
         passphrase,
@@ -419,6 +442,7 @@ async function runRepeatedRecreationTests() {
   } finally {
     content.fill(0);
     client.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -440,14 +464,16 @@ async function runInterruptedRecoveryTests() {
 
   replacementContent.fill(42);
 
-  const original = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const original = new ResourceEncryptionClient(configuration);
 
   let recovered = null;
 
   try {
     await original.ready();
+    await original.initialize();
 
-    const masterEnvelope = await withBytes(
+    await withBytes(
       passphrase,
       bytes => original.create(bytes)
     );
@@ -510,11 +536,11 @@ async function runInterruptedRecoveryTests() {
 
     log("[PASS] Outstanding resource update interrupted");
 
-    recovered = new ResourceEncryptionClient();
+    recovered = new ResourceEncryptionClient(configuration);
 
     await recovered.ready();
 
-    await recovered.load(masterEnvelope);
+    await recovered.initialize();
 
     await withBytes(
       passphrase,
@@ -567,6 +593,7 @@ async function runInterruptedRecoveryTests() {
 
     original.terminate();
     recovered?.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 
@@ -585,19 +612,22 @@ async function runPassphraseRecoveryTests() {
     "PASSPHRASE_RECOVERY_RESOURCE_001"
   );
 
-  const original = new ResourceEncryptionClient();
+  const configuration = createConfiguration();
+  const original = new ResourceEncryptionClient(configuration);
 
   let recovered = null;
 
   try {
     await original.ready();
+    await original.initialize();
 
-    const originalEnvelope = await withBytes(
+    await withBytes(
       oldPassphrase,
       bytes => original.create(bytes)
     );
 
     const vaultId = await original.vaultId();
+    const originalEnvelope = await original.exportBackup();
 
     const resourceEnvelope =
       await original.encryptResource(
@@ -605,7 +635,7 @@ async function runPassphraseRecoveryTests() {
         content
       );
 
-    const updatedEnvelope = await withBytes(
+    await withBytes(
       oldPassphrase,
       current => withBytes(
         newPassphrase,
@@ -616,6 +646,8 @@ async function runPassphraseRecoveryTests() {
           )
       )
     );
+
+    const updatedEnvelope = await original.exportBackup();
 
     assert(
       updatedEnvelope !== originalEnvelope,
@@ -631,17 +663,22 @@ async function runPassphraseRecoveryTests() {
 
     original.terminate();
 
-    recovered = new ResourceEncryptionClient();
+    recovered = new ResourceEncryptionClient(configuration);
 
     await recovered.ready();
 
-    await recovered.load(updatedEnvelope);
+    await recovered.initialize();
+
+    assert(
+      await recovered.exportBackup() === updatedEnvelope,
+      "Committed backup not recovered"
+    );
 
     await withBytes(
       oldPassphrase,
       bytes => expectError(
         "Reject previous passphrase",
-        ErrorCode.OPERATION_FAILED,
+        ErrorCode.DECRYPTION_FAILED,
         () => recovered.unlock(bytes)
       )
     );
@@ -680,6 +717,7 @@ async function runPassphraseRecoveryTests() {
 
     original.terminate();
     recovered?.terminate();
+    await deleteDatabase(configuration.databaseName);
   }
 }
 

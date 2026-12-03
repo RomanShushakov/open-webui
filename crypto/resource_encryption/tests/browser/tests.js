@@ -1,5 +1,5 @@
 import init, {
-  Vault,
+  PersistentVault,
   format_version,
   library_version
 } from "../../target/browser/resource_encryption.js";
@@ -11,6 +11,20 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 let wasmRuntime;
+let databaseName;
+
+function newVault(accountId = crypto.randomUUID()) {
+  return new PersistentVault(accountId, databaseName);
+}
+
+function deleteDatabase(name) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("Database cleanup blocked"));
+  });
+}
 
 function log(message) {
   output.textContent += `${message}\n`;
@@ -36,13 +50,13 @@ function assertBytesEqual(actual, expected, message) {
   }
 }
 
-function expectError(name, operation) {
+async function expectError(name, operation) {
   const start = performance.now();
 
   let rejected = false;
 
   try {
-    operation();
+    await operation();
   } catch (error) {
     rejected = true;
 
@@ -64,10 +78,10 @@ function expectError(name, operation) {
   );
 }
 
-function measure(name, operation) {
+async function measure(name, operation) {
   const start = performance.now();
 
-  const result = operation();
+  const result = await operation();
 
   const elapsed = performance.now() - start;
 
@@ -76,30 +90,33 @@ function measure(name, operation) {
   return result;
 }
 
-function withBytes(value, operation) {
+async function withBytes(value, operation) {
   const bytes = encoder.encode(value);
 
   try {
-    return operation(bytes);
+    return await operation(bytes);
   } finally {
     bytes.fill(0);
   }
 }
 
-function runSecurityTests() {
+async function runSecurityTests() {
   log("");
   log("SECURITY TESTS");
   log("");
 
-  const vault = new Vault();
-  const foreign = new Vault();
+  const vault = newVault();
+  const foreign = newVault();
 
   const passphrase = "security-test-passphrase";
   const content = "BROWSER_SECURITY_TEST_001";
 
   try {
+    await vault.initialize();
+    await foreign.initialize();
+
     // Empty vault must reject resource operations.
-    expectError(
+    await expectError(
       "Reject encryption with empty vault",
       () => withBytes(
         content,
@@ -110,12 +127,12 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject empty passphrase",
       () => vault.create(new Uint8Array())
     );
 
-    const masterEnvelope = measure(
+    await measure(
       "Create security test vault",
       () => withBytes(
         passphrase,
@@ -123,7 +140,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject duplicate vault creation",
       () => withBytes(
         passphrase,
@@ -131,7 +148,9 @@ function runSecurityTests() {
       )
     );
 
-    const envelope = withBytes(
+    const masterEnvelope = await vault.export_backup();
+
+    const envelope = await withBytes(
       content,
       bytes => vault.encrypt_resource(
         "chat",
@@ -143,7 +162,7 @@ function runSecurityTests() {
       JSON.parse(envelope).identity.resource_id;
 
     // Resource identity validation.
-    expectError(
+    await expectError(
       "Reject incorrect resource type",
       () => vault.decrypt_resource(
         "note",
@@ -152,7 +171,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject incorrect resource ID",
       () => vault.decrypt_resource(
         "chat",
@@ -161,7 +180,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject unsupported resource type",
       () => withBytes(
         content,
@@ -172,7 +191,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject malformed resource ID",
       () => vault.decrypt_resource(
         "chat",
@@ -194,7 +213,7 @@ function runSecurityTests() {
 
     tampered.content.ciphertext = btoa(modified);
 
-    expectError(
+    await expectError(
       "Reject modified ciphertext",
       () => vault.decrypt_resource(
         "chat",
@@ -203,7 +222,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject update of modified ciphertext",
       () => withBytes(
         content,
@@ -217,12 +236,12 @@ function runSecurityTests() {
     );
 
     // Cross-vault isolation.
-    withBytes(
+    await withBytes(
       "foreign-vault-passphrase",
       bytes => foreign.create(bytes)
     );
 
-    expectError(
+    await expectError(
       "Reject resource from another vault",
       () => foreign.decrypt_resource(
         "chat",
@@ -234,7 +253,7 @@ function runSecurityTests() {
     // Locked vault must reject resource operations.
     vault.lock();
 
-    expectError(
+    await expectError(
       "Reject decryption with locked vault",
       () => vault.decrypt_resource(
         "chat",
@@ -243,7 +262,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject encryption with locked vault",
       () => withBytes(
         content,
@@ -254,7 +273,7 @@ function runSecurityTests() {
       )
     );
 
-    expectError(
+    await expectError(
       "Reject incorrect passphrase",
       () => withBytes(
         "incorrect-passphrase",
@@ -268,13 +287,13 @@ function runSecurityTests() {
     );
 
     assert(
-      vault.export_envelope() === masterEnvelope,
+      await vault.export_backup() === masterEnvelope,
       "Failed unlock modified master envelope"
     );
 
     log("[PASS] Failed unlock preserves vault state");
 
-    measure(
+    await measure(
       "Unlock with correct passphrase",
       () => withBytes(
         passphrase,
@@ -282,7 +301,7 @@ function runSecurityTests() {
       )
     );
 
-    const recovered = vault.decrypt_resource(
+    const recovered = await vault.decrypt_resource(
       "chat",
       resourceId,
       envelope
@@ -303,23 +322,28 @@ function runSecurityTests() {
     log("ALL SECURITY TESTS PASSED");
 
   } finally {
-    vault.lock();
+    vault.close();
+
     vault.free();
 
-    foreign.lock();
+    foreign.close();
+
+
     foreign.free();
   }
 }
 
-function runResourceTests() {
+async function runResourceTests() {
   log("");
   log("RESOURCE LIFECYCLE TESTS");
   log("");
 
-  const vault = new Vault();
+  const vault = newVault();
 
   try {
-    withBytes(
+    await vault.initialize();
+
+    await withBytes(
       "resource-test-passphrase",
       bytes => vault.create(bytes)
     );
@@ -329,7 +353,7 @@ function runResourceTests() {
       const content =
         `BROWSER_RESOURCE_TEST_${resourceType}`;
 
-      const envelope = measure(
+      const envelope = await measure(
         `Encrypt ${resourceType} resource`,
         () => withBytes(
           content,
@@ -352,7 +376,7 @@ function runResourceTests() {
         "Vault identity mismatch"
       );
 
-      const plaintext = measure(
+      const plaintext = await measure(
         `Decrypt ${resourceType} resource`,
         () => vault.decrypt_resource(
           resourceType,
@@ -372,7 +396,7 @@ function runResourceTests() {
     }
 
     // Verify resource updates.
-    const original = withBytes(
+    const original = await withBytes(
       "Original confidential content",
       bytes => vault.encrypt_resource(
         "chat",
@@ -384,7 +408,7 @@ function runResourceTests() {
     const resourceId =
       originalData.identity.resource_id;
 
-    const updated = measure(
+    const updated = await measure(
       "Update encrypted resource",
       () => withBytes(
         "Updated confidential content",
@@ -438,7 +462,7 @@ function runResourceTests() {
 
     log("[PASS] Wrapped key and nonces changed");
 
-    const updatedPlaintext = vault.decrypt_resource(
+    const updatedPlaintext = await vault.decrypt_resource(
       "chat",
       resourceId,
       updated
@@ -457,7 +481,7 @@ function runResourceTests() {
     log("[PASS] Updated content recovered");
 
     // Previous valid revisions remain decryptable.
-    const originalPlaintext = vault.decrypt_resource(
+    const originalPlaintext = await vault.decrypt_resource(
       "chat",
       resourceId,
       original
@@ -481,7 +505,7 @@ function runResourceTests() {
 
     mixed.wrapped_key = originalData.wrapped_key;
 
-    expectError(
+    await expectError(
       "Reject mixed encrypted revisions",
       () => vault.decrypt_resource(
         "chat",
@@ -498,7 +522,7 @@ function runResourceTests() {
     }
 
     try {
-      const binaryEnvelope = measure(
+      const binaryEnvelope = await measure(
         "Encrypt binary resource",
         () => vault.encrypt_resource(
           "file",
@@ -510,7 +534,7 @@ function runResourceTests() {
         binaryEnvelope
       ).identity.resource_id;
 
-      const recoveredBinary = measure(
+      const recoveredBinary = await measure(
         "Decrypt binary resource",
         () => vault.decrypt_resource(
           "file",
@@ -536,7 +560,7 @@ function runResourceTests() {
     }
 
     // Verify empty resource content.
-    const emptyEnvelope = vault.encrypt_resource(
+    const emptyEnvelope = await vault.encrypt_resource(
       "note",
       new Uint8Array()
     );
@@ -545,7 +569,7 @@ function runResourceTests() {
       emptyEnvelope
     ).identity.resource_id;
 
-    const emptyPlaintext = vault.decrypt_resource(
+    const emptyPlaintext = await vault.decrypt_resource(
       "note",
       emptyId,
       emptyEnvelope
@@ -566,19 +590,21 @@ function runResourceTests() {
     log("ALL RESOURCE LIFECYCLE TESTS PASSED");
 
   } finally {
-    vault.lock();
+    vault.close();
+
     vault.free();
   }
 }
 
-function runBackupTests() {
+async function runBackupTests() {
   log("");
   log("BACKUP AND RECOVERY TESTS");
   log("");
 
-  const original = new Vault();
-  const restored = new Vault();
-  const previous = new Vault();
+  const original = newVault();
+  const restored = newVault();
+  const previous = newVault();
+  const updatedRestore = newVault();
 
   const passphrase = "original-test-passphrase";
   const newPassphrase = "updated-test-passphrase";
@@ -586,7 +612,12 @@ function runBackupTests() {
   const content = "BROWSER_BACKUP_TEST_001";
 
   try {
-    const masterEnvelope = measure(
+    await original.initialize();
+    await restored.initialize();
+    await previous.initialize();
+    await updatedRestore.initialize();
+
+    await measure(
       "Create backup test vault",
       () => withBytes(
         passphrase,
@@ -596,7 +627,7 @@ function runBackupTests() {
 
     const vaultId = original.vault_id();
 
-    const resourceEnvelope = withBytes(
+    const resourceEnvelope = await withBytes(
       content,
       bytes => original.encrypt_resource(
         "chat",
@@ -609,14 +640,14 @@ function runBackupTests() {
     ).identity.resource_id;
 
     // Export encrypted backup.
-    const backup = measure(
+    const backup = await measure(
       "Export encrypted backup",
       () => original.export_backup()
     );
 
     assert(
-      backup === masterEnvelope,
-      "Backup envelope mismatch"
+      await original.export_backup() === backup,
+      "Repeated backup export mismatch"
     );
 
     assert(
@@ -635,14 +666,14 @@ function runBackupTests() {
     original.lock();
 
     assert(
-      original.export_backup() === backup,
+      await original.export_backup() === backup,
       "Locked vault backup mismatch"
     );
 
     log("[PASS] Backup export from locked vault");
 
     // Reject backup import into configured vault.
-    expectError(
+    await expectError(
       "Reject import into configured vault",
       () => withBytes(
         passphrase,
@@ -654,7 +685,7 @@ function runBackupTests() {
     );
 
     // Reject malformed backup.
-    expectError(
+    await expectError(
       "Reject malformed backup",
       () => withBytes(
         passphrase,
@@ -671,7 +702,7 @@ function runBackupTests() {
     );
 
     // Reject incorrect backup passphrase.
-    expectError(
+    await expectError(
       "Reject incorrect backup passphrase",
       () => withBytes(
         "incorrect-passphrase",
@@ -690,7 +721,7 @@ function runBackupTests() {
     log("[PASS] Failed import preserves empty state");
 
     // Restore backup into an independent vault.
-    measure(
+    await measure(
       "Import encrypted backup",
       () => withBytes(
         passphrase,
@@ -713,7 +744,7 @@ function runBackupTests() {
 
     log("[PASS] Vault identity restored");
 
-    const recovered = measure(
+    const recovered = await measure(
       "Recover resource after backup import",
       () => restored.decrypt_resource(
         "chat",
@@ -732,7 +763,7 @@ function runBackupTests() {
     }
 
     // Reject passphrase change with wrong credentials.
-    expectError(
+    await expectError(
       "Reject incorrect current passphrase",
       () => withBytes(
         "incorrect-passphrase",
@@ -747,7 +778,7 @@ function runBackupTests() {
     );
 
     assert(
-      restored.export_envelope() === backup,
+      await restored.export_backup() === backup,
       "Failed change modified master envelope"
     );
 
@@ -759,7 +790,7 @@ function runBackupTests() {
     log("[PASS] Failed change preserves vault state");
 
     // Reject empty new passphrase.
-    expectError(
+    await expectError(
       "Reject empty new passphrase",
       () => withBytes(
         passphrase,
@@ -771,7 +802,7 @@ function runBackupTests() {
     );
 
     // Change the passphrase.
-    const updatedEnvelope = measure(
+    await measure(
       "Change vault passphrase",
       () => withBytes(
         passphrase,
@@ -785,6 +816,8 @@ function runBackupTests() {
       )
     );
 
+    const updatedEnvelope = await restored.export_backup();
+
     assert(
       updatedEnvelope !== backup,
       "Master key envelope did not change"
@@ -796,7 +829,7 @@ function runBackupTests() {
     );
 
     assert(
-      restored.export_backup() === updatedEnvelope,
+      await restored.export_backup() === updatedEnvelope,
       "Updated backup mismatch"
     );
 
@@ -820,7 +853,7 @@ function runBackupTests() {
     // Verify new credentials.
     restored.lock();
 
-    expectError(
+    await expectError(
       "Reject old passphrase after change",
       () => withBytes(
         passphrase,
@@ -828,7 +861,7 @@ function runBackupTests() {
       )
     );
 
-    measure(
+    await measure(
       "Unlock with new passphrase",
       () => withBytes(
         newPassphrase,
@@ -837,7 +870,7 @@ function runBackupTests() {
     );
 
     // Existing resources must remain decryptable.
-    const unchanged = restored.decrypt_resource(
+    const unchanged = await restored.decrypt_resource(
       "chat",
       resourceId,
       resourceEnvelope
@@ -855,25 +888,26 @@ function runBackupTests() {
     log("[PASS] Existing resource remains decryptable");
 
     // Restore the updated backup into a new instance.
-    restored.reset();
+    restored.close();
+    await restored.initialize();
+    assert(restored.status() === "locked", "Expected locked vault");
+    assert(await restored.export_backup() === updatedEnvelope,
+      "Committed backup mismatch");
 
-    assert(
-      restored.status() === "empty",
-      "Vault reset failed"
-    );
+    assert(updatedRestore.status() === "empty", "Expected empty restore target");
 
-    measure(
+    await measure(
       "Restore updated backup",
       () => withBytes(
         newPassphrase,
-        bytes => restored.import_backup(
+        bytes => updatedRestore.import_backup(
           updatedEnvelope,
           bytes
         )
       )
     );
 
-    const recoveredAgain = restored.decrypt_resource(
+    const recoveredAgain = await updatedRestore.decrypt_resource(
       "chat",
       resourceId,
       resourceEnvelope
@@ -891,7 +925,7 @@ function runBackupTests() {
     log("[PASS] Resource recovered from updated backup");
 
     // Previous backups remain valid.
-    measure(
+    await measure(
       "Restore previous backup",
       () => withBytes(
         passphrase,
@@ -902,7 +936,7 @@ function runBackupTests() {
       )
     );
 
-    const previousContent = previous.decrypt_resource(
+    const previousContent = await previous.decrypt_resource(
       "chat",
       resourceId,
       resourceEnvelope
@@ -923,14 +957,20 @@ function runBackupTests() {
     log("ALL BACKUP AND RECOVERY TESTS PASSED");
 
   } finally {
-    original.lock();
+    original.close();
+
     original.free();
 
-    restored.lock();
+    restored.close();
+
+
     restored.free();
 
-    previous.lock();
+    previous.close();
     previous.free();
+
+    updatedRestore.close();
+    updatedRestore.free();
   }
 }
 
@@ -943,10 +983,10 @@ function formatMiB(bytes) {
   return (bytes / (1024 * 1024)).toFixed(2);
 }
 
-function benchmark(operation) {
+async function benchmark(operation) {
   const start = performance.now();
 
-  const result = operation();
+  const result = await operation();
 
   return {
     result,
@@ -985,7 +1025,7 @@ function generateBenchmarkData(size) {
   return data;
 }
 
-function runPerformanceTests() {
+async function runPerformanceTests() {
   log("");
   log("PERFORMANCE AND MEMORY BENCHMARKS");
   log("");
@@ -1004,15 +1044,17 @@ function runPerformanceTests() {
     { name: "16 MiB", bytes: 16 * MiB }
   ];
 
-  const vault = new Vault();
+  const vault = newVault();
 
   try {
+    await vault.initialize();
+
     log(
       `Initial WASM memory: ${wasmMemoryMiB().toFixed(2)
       } MiB`
     );
 
-    const creation = benchmark(
+    const creation = await benchmark(
       () => withBytes(
         "benchmark-test-passphrase",
         bytes => vault.create(bytes)
@@ -1049,7 +1091,7 @@ function runPerformanceTests() {
 
       try {
         for (let i = 0; i < iterations; i++) {
-          const encrypted = benchmark(
+          const encrypted = await benchmark(
             () => vault.encrypt_resource(
               "file",
               data
@@ -1069,7 +1111,7 @@ function runPerformanceTests() {
             envelope
           ).identity.resource_id;
 
-          const decrypted = benchmark(
+          const decrypted = await benchmark(
             () => vault.decrypt_resource(
               "file",
               resourceId,
@@ -1094,7 +1136,7 @@ function runPerformanceTests() {
           // Modify one byte to simulate a revision.
           data[0] ^= 1;
 
-          const updated = benchmark(
+          const updated = await benchmark(
             () => vault.update_resource(
               "file",
               resourceId,
@@ -1108,7 +1150,7 @@ function runPerformanceTests() {
           );
 
           const recovered =
-            vault.decrypt_resource(
+            await vault.decrypt_resource(
               "file",
               resourceId,
               updated.result
@@ -1187,7 +1229,7 @@ function runPerformanceTests() {
     );
 
     try {
-      expectError(
+      await expectError(
         "Reject resource larger than 16 MiB",
         () => vault.encrypt_resource(
           "file",
@@ -1215,7 +1257,8 @@ function runPerformanceTests() {
     log("ALL PERFORMANCE TESTS PASSED");
 
   } finally {
-    vault.lock();
+    vault.close();
+
     vault.free();
 
     log(
@@ -1228,6 +1271,7 @@ function runPerformanceTests() {
 async function runTests() {
   output.textContent = "";
   button.disabled = true;
+  databaseName = `resource_encryption_browser_tests_${crypto.randomUUID()}`;
 
   let vault;
   let restored;
@@ -1252,7 +1296,10 @@ async function runTests() {
       "Unexpected format version"
     );
 
-    vault = new Vault();
+    const accountId = crypto.randomUUID();
+    vault = newVault(accountId);
+    assert(vault.status() === "uninitialized", "Expected uninitialized vault");
+    await vault.initialize();
 
     assert(
       vault.status() === "empty",
@@ -1261,7 +1308,7 @@ async function runTests() {
 
     log("[PASS] Empty vault created");
 
-    const masterEnvelope = measure(
+    await measure(
       "Create vault",
       () => withBytes(
         "browser-test-passphrase",
@@ -1281,7 +1328,7 @@ async function runTests() {
       "Missing vault identifier"
     );
 
-    const resourceEnvelope = measure(
+    const resourceEnvelope = await measure(
       "Encrypt chat resource",
       () => withBytes(
         "BROWSER_ENCRYPTION_TEST_001",
@@ -1303,7 +1350,7 @@ async function runTests() {
       "Plaintext found in encrypted envelope"
     );
 
-    const plaintext = measure(
+    const plaintext = await measure(
       "Decrypt chat resource",
       () => vault.decrypt_resource(
         "chat",
@@ -1322,7 +1369,7 @@ async function runTests() {
       plaintext.fill(0);
     }
 
-    measure(
+    await measure(
       "Lock vault",
       () => vault.lock()
     );
@@ -1332,16 +1379,17 @@ async function runTests() {
       "Expected locked vault"
     );
 
+    vault.close();
     vault.free();
     vault = undefined;
 
     log("[PASS] Original vault released");
 
-    restored = new Vault();
+    restored = newVault(accountId);
 
-    measure(
-      "Load master key envelope",
-      () => restored.load(masterEnvelope)
+    await measure(
+      "Initialize persistent vault",
+      () => restored.initialize()
     );
 
     assert(
@@ -1349,7 +1397,7 @@ async function runTests() {
       "Restored vault must initially be locked"
     );
 
-    measure(
+    await measure(
       "Unlock restored vault",
       () => withBytes(
         "browser-test-passphrase",
@@ -1362,7 +1410,7 @@ async function runTests() {
       "Restored vault identity mismatch"
     );
 
-    const recovered = measure(
+    const recovered = await measure(
       "Recover encrypted resource",
       () => restored.decrypt_resource(
         "chat",
@@ -1384,10 +1432,10 @@ async function runTests() {
     log("");
     log("ALL SMOKE TESTS PASSED");
 
-    runSecurityTests();
-    runResourceTests();
-    runBackupTests();
-    runPerformanceTests();
+    await runSecurityTests();
+    await runResourceTests();
+    await runBackupTests();
+    await runPerformanceTests();
 
   } catch (error) {
     log("");
@@ -1395,16 +1443,25 @@ async function runTests() {
 
   } finally {
     if (vault) {
-      vault.lock();
+      vault.close();
+
       vault.free();
     }
 
     if (restored) {
-      restored.lock();
+      restored.close();
+
       restored.free();
     }
 
-    button.disabled = false;
+    try {
+      await deleteDatabase(databaseName);
+      log("[PASS] Test database removed");
+    } catch (error) {
+      log(`[FAIL] Database cleanup: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
   }
 }
 

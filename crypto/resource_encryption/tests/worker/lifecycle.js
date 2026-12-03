@@ -13,6 +13,36 @@ const button = document.getElementById("run");
 const encoder = new TextEncoder();
 
 
+const databases = new Set();
+
+function createClient() {
+  const databaseName = `resource-encryption-test-${crypto.randomUUID()}`;
+  const client = new ResourceEncryptionClient({
+    accountId: "test-account",
+    databaseName
+  });
+  databases.add(databaseName);
+  return client;
+}
+
+async function initializeClient(client) {
+  await client.ready();
+  await client.initialize();
+}
+
+async function cleanupDatabases() {
+  for (const name of databases) {
+    await new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error("Test database deletion blocked"));
+    });
+    databases.delete(name);
+  }
+}
+
+
 function log(message) {
   output.textContent += `${message}\n`;
 }
@@ -120,10 +150,12 @@ async function runVaultTests() {
   log("VAULT LIFECYCLE TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const client = createClient();
 
   try {
     await client.ready();
+    assert(await client.status() === "uninitialized", "Ready must not initialize vault");
+    await client.initialize();
 
     assert(
       await client.status() === "empty",
@@ -139,7 +171,7 @@ async function runVaultTests() {
 
     await expectError(
       "Reject unlock of empty vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_NOT_CONFIGURED,
       () => withBytes(
         "test-passphrase",
         bytes => client.unlock(bytes)
@@ -152,7 +184,7 @@ async function runVaultTests() {
       () => client.create(new Uint8Array())
     );
 
-    const envelope = await measure(
+    const created = await measure(
       "Create vault",
       () => withBytes(
         "worker-lifecycle-passphrase",
@@ -160,6 +192,8 @@ async function runVaultTests() {
       )
     );
 
+    assert(created === null, "Create must return null");
+    const envelope = await client.exportBackup();
     const vaultId = await client.vaultId();
 
     assert(
@@ -174,7 +208,7 @@ async function runVaultTests() {
 
     await expectError(
       "Reject duplicate vault creation",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_ALREADY_CONFIGURED,
       () => withBytes(
         "another-passphrase",
         bytes => client.create(bytes)
@@ -183,7 +217,7 @@ async function runVaultTests() {
 
     await expectError(
       "Reject unlock of unlocked vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_ALREADY_UNLOCKED,
       () => withBytes(
         "worker-lifecycle-passphrase",
         bytes => client.unlock(bytes)
@@ -201,15 +235,15 @@ async function runVaultTests() {
     log("[PASS] Lock operation is idempotent");
 
     assert(
-      await client.exportEnvelope() === envelope,
+      await client.exportBackup() === envelope,
       "Locked vault envelope changed"
     );
 
-    log("[PASS] Export envelope from locked vault");
+    log("[PASS] Export backup from locked vault");
 
     await expectError(
       "Reject incorrect passphrase",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => withBytes(
         "incorrect-passphrase",
         bytes => client.unlock(bytes)
@@ -222,7 +256,7 @@ async function runVaultTests() {
     );
 
     assert(
-      await client.exportEnvelope() === envelope,
+      await client.exportBackup() === envelope,
       "Failed unlock changed envelope"
     );
 
@@ -236,73 +270,36 @@ async function runVaultTests() {
       )
     );
 
-    await client.reset();
-
-    assert(
-      await client.status() === "empty",
-      "Reset did not clear vault"
-    );
-
-    assert(
-      await client.vaultId() === null,
-      "Reset did not clear vault identity"
-    );
-
-    log("[PASS] Reset unlocked vault");
+    await client.close();
+    await client.close();
+    assert(await client.status() === "uninitialized", "Close did not invalidate vault");
+    assert(await client.vaultId() === null, "Closed vault exposes identity");
+    log("[PASS] Close is idempotent");
 
     await expectError(
-      "Reject malformed master envelope",
-      ErrorCode.OPERATION_FAILED,
-      () => client.load("{}")
+      "Reject unlock before initialization",
+      ErrorCode.VAULT_NOT_INITIALIZED,
+      () => withBytes("worker-lifecycle-passphrase", bytes => client.unlock(bytes))
     );
 
-    assert(
-      await client.status() === "empty",
-      "Failed load changed vault state"
-    );
-
-    await client.load(envelope);
-
-    assert(
-      await client.status() === "locked",
-      "Loaded vault must be locked"
-    );
-
-    assert(
-      await client.vaultId() === vaultId,
-      "Restored vault identity mismatch"
-    );
-
-    log("[PASS] Restore locked vault");
+    await client.initialize();
+    assert(await client.status() === "locked", "Reopened vault must be locked");
+    assert(await client.vaultId() === vaultId, "Reopened vault identity mismatch");
+    assert(await client.exportBackup() === envelope, "Reopened backup mismatch");
+    log("[PASS] Restore locked persistent vault");
 
     await expectError(
       "Reject replacing configured vault",
-      ErrorCode.OPERATION_FAILED,
-      () => client.load(envelope)
+      ErrorCode.VAULT_ALREADY_CONFIGURED,
+      () => withBytes("another-passphrase", bytes => client.create(bytes))
     );
-
-    await measure(
-      "Unlock restored vault",
-      () => withBytes(
-        "worker-lifecycle-passphrase",
-        bytes => client.unlock(bytes)
-      )
-    );
-
-    assert(
-      await client.exportEnvelope() === envelope,
-      "Restored envelope mismatch"
-    );
-
-    await client.lock();
-    await client.reset();
-
-    assert(
-      await client.status() === "empty",
-      "Reset locked vault failed"
-    );
-
-    log("[PASS] Reset locked vault");
+    await withBytes("worker-lifecycle-passphrase", bytes => client.unlock(bytes));
+    await client.initialize();
+    assert(await client.status() === "locked", "Reload must drop active key");
+    await client.close();
+    await client.initialize();
+    assert(await client.status() === "locked", "Close lost persistent vault");
+    log("[PASS] Reload and close preserve persistent vault");
 
     assert(
       client.state === "ready",
@@ -324,10 +321,10 @@ async function runResourceTests() {
   log("RESOURCE LIFECYCLE TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
+  const client = createClient();
 
   try {
-    await client.ready();
+    await initializeClient(client);
 
     await withBytes(
       "worker-resource-passphrase",
@@ -511,7 +508,7 @@ async function runResourceTests() {
 
             await expectError(
               "Reject mixed resource revisions",
-              ErrorCode.OPERATION_FAILED,
+              ErrorCode.DECRYPTION_FAILED,
               () => client.decryptResource(
                 "chat",
                 resourceId,
@@ -536,8 +533,8 @@ async function runSecurityTests() {
   log("RESOURCE SECURITY TESTS");
   log("");
 
-  const client = new ResourceEncryptionClient();
-  const foreignClient = new ResourceEncryptionClient();
+  const client = createClient();
+  const foreignClient = createClient();
 
   const content = encoder.encode(
     "WORKER_SECURITY_TEST_RESOURCE_001"
@@ -545,13 +542,13 @@ async function runSecurityTests() {
 
   try {
     await Promise.all([
-      client.ready(),
-      foreignClient.ready()
+      initializeClient(client),
+      initializeClient(foreignClient)
     ]);
 
     await expectError(
       "Reject encryption with empty vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_NOT_CONFIGURED,
       () => client.encryptResource(
         "chat",
         content
@@ -579,7 +576,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject incorrect resource type",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.RESOURCE_IDENTITY_MISMATCH,
       () => client.decryptResource(
         "note",
         resourceId,
@@ -589,7 +586,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject incorrect resource identifier",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.RESOURCE_IDENTITY_MISMATCH,
       () => client.decryptResource(
         "chat",
         crypto.randomUUID(),
@@ -630,7 +627,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject modified ciphertext",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => client.decryptResource(
         "chat",
         resourceId,
@@ -640,7 +637,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject update of modified ciphertext",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.DECRYPTION_FAILED,
       () => client.updateResource(
         "chat",
         resourceId,
@@ -651,7 +648,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject resource from another vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.RESOURCE_IDENTITY_MISMATCH,
       () => foreignClient.decryptResource(
         "chat",
         resourceId,
@@ -663,7 +660,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject decryption with locked vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_LOCKED,
       () => client.decryptResource(
         "chat",
         resourceId,
@@ -673,7 +670,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject encryption with locked vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_LOCKED,
       () => client.encryptResource(
         "chat",
         content
@@ -682,7 +679,7 @@ async function runSecurityTests() {
 
     await expectError(
       "Reject update with locked vault",
-      ErrorCode.OPERATION_FAILED,
+      ErrorCode.VAULT_LOCKED,
       () => client.updateResource(
         "chat",
         resourceId,
@@ -750,7 +747,13 @@ async function runTests() {
     log(`[FAIL] ${error.message}`);
 
   } finally {
-    button.disabled = false;
+    try {
+      await cleanupDatabases();
+    } catch (error) {
+      log(`[FAIL] Database cleanup: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
   }
 }
 

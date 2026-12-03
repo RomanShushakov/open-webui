@@ -66,3 +66,31 @@ pub enum CryptoError {
 }
 
 pub type CryptoResult<T> = Result<T, CryptoError>;
+
+impl CryptoError {
+    /// Return the stable external error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::RandomGenerationFailed => "RANDOM_GENERATION_FAILED",
+            Self::EncryptionFailed => "ENCRYPTION_FAILED",
+            Self::DecryptionFailed => "DECRYPTION_FAILED",
+            Self::EmptyPassphrase => "EMPTY_PASSPHRASE",
+            Self::InvalidKdfParameters => "INVALID_KDF_PARAMETERS",
+            Self::KeyDerivationFailed => "KEY_DERIVATION_FAILED",
+            Self::InvalidKeyLength => "INVALID_KEY_LENGTH",
+            Self::InvalidWrappingContext => "INVALID_WRAPPING_CONTEXT",
+            Self::InvalidEncoding => "INVALID_ENCODING",
+            Self::InvalidDecodedLength => "INVALID_DECODED_LENGTH",
+            Self::EncodingSizeLimitExceeded => "ENCODING_SIZE_LIMIT_EXCEEDED",
+            Self::InvalidIdentifier => "INVALID_IDENTIFIER",
+            Self::UnsupportedFormatVersion => "UNSUPPORTED_FORMAT_VERSION",
+            Self::ResourceIdentityMismatch => "RESOURCE_IDENTITY_MISMATCH",
+            Self::SerializationFailed => "SERIALIZATION_FAILED",
+            Self::InvalidEnvelope => "INVALID_ENVELOPE",
+            Self::EnvelopeSizeLimitExceeded => "ENVELOPE_SIZE_LIMIT_EXCEEDED",
+            Self::UnsupportedAlgorithm => "UNSUPPORTED_ALGORITHM",
+            Self::VaultIdentityMismatch => "VAULT_IDENTITY_MISMATCH",
+            Self::ResourceSizeLimitExceeded => "RESOURCE_SIZE_LIMIT_EXCEEDED",
+        }
+    }
+}
