@@ -53,8 +53,8 @@ Keep machine-specific driver paths outside the repository configuration. Other p
 cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo check --workspace --locked
-cargo check --workspace --locked --target wasm32-unknown-unknown
+cargo check --workspace --all-targets --locked
+cargo check --workspace --all-targets --locked --target wasm32-unknown-unknown
 cargo check -p crypto_storage --tests --target wasm32-unknown-unknown --locked
 cargo clippy --workspace --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 cargo build --package crypto_wasm --locked --release --target wasm32-unknown-unknown
@@ -67,10 +67,10 @@ cargo test -p crypto_storage --locked
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected results at the Phase 3A.5 checkpoint:
+Expected results at the Phase 3A.6 checkpoint:
 
 - Native storage tests: 98 passed.
-- WASM storage tests: 116 passed (62 connection-related tests, 24 record codec tests, 10 transaction tests and 20 vault storage tests).
+- WASM storage tests: 132 passed (62 connection-related tests, 24 record codec tests, 10 transaction tests and 36 vault storage tests).
 - Full native workspace: 304 passed (128 core, 98 storage, 78 WASM runtime).
 
 The WASM command executes tests annotated with wasm_bindgen_test. The existing native test annotations are unchanged. A successful cargo check with --tests only verifies compilation, not execution.
@@ -98,7 +98,7 @@ cargo fmt --all
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked
 ```
 
-Expected: 116 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
+Expected: 132 passed in the dedicated Worker configuration. Restore run_in_browser, run cargo fmt --all and repeat the command to verify Window execution. Check the source diff before committing:
 
 ```bash
 git diff -- crates/crypto_storage/src/lib.rs
@@ -124,9 +124,23 @@ cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- t
 cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests
 ```
 
-Expected: 24 record codec, 10 transaction and 20 vault storage tests respectively. Transaction tests include caller cancellation before submission and after submission, with commit, rollback and captured-resource cleanup checks.
+Expected: 24 record codec, 10 transaction and 36 vault storage tests respectively. Transaction tests include caller cancellation before submission and after submission, with commit, rollback and captured-resource cleanup checks.
 
 The Phase 3A.5 checkpoint passed 420 distinct Rust tests, with 536 successful executions across native, Window and dedicated Worker configurations. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. The release build and JavaScript suites remain separate verification steps and were not rerun at this checkpoint. Advanced concurrency, transaction integrity and application worker integration remain pending.
+
+### Targeted concurrency and generation regression
+
+```bash
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests::concurrent_
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests::generation_
+cargo test -p crypto_storage --lib --target wasm32-unknown-unknown --locked -- vault_storage_tests
+```
+
+Expected: 12 concurrent mutation tests, four generation tests and 36 vault storage integration tests respectively. Valid encrypted replacement envelopes are cached in test fixtures to reduce repeated Argon2id operations without weakening the production KDF parameters.
+
+If WebDriver execution times out, run targeted tests independently and then repeat the complete suite. Individual passing tests do not replace a successful combined regression. The earlier concurrent update timeout was resolved after fixture reuse; its exact cause was not established.
+
+The Phase 3A.6 checkpoint passed 436 distinct Rust tests through 568 successful executions: 304 native tests, 132 Window tests and 132 dedicated Worker tests. Native and WASM workspace checks, strict Clippy on both targets, formatting and Git diff checks passed. The release build and JavaScript suites were not rerun. Cross-context concurrency, additional transaction failure injection and application worker integration remain pending.
 
 ## Generate browser bindings
 
@@ -192,7 +206,7 @@ git add -- .
 git diff --cached --stat
 git diff --cached --check
 git diff --cached
-git commit -m "implement transactional rust vault persistence"
+git commit -m "verify vault concurrency and generation protection"
 git push
 git status
 git log -1 --oneline

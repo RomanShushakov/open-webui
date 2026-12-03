@@ -256,7 +256,7 @@ The database is named resource_encryption by default, with database version 1 an
 
 The Rust model validates canonical identifiers, account ownership, envelope identity, timestamps and revisions. Serialized records are limited to 128 KiB and master envelopes to 16 KiB. Revisions and timestamps are bounded by the JavaScript safe integer range.
 
-Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Advanced concurrent mutation and restoration scenarios remain pending.
+Generation and revision checks protect against stale updates and removal after vault recreation when applied within a transaction. They do not provide cryptographic rollback protection. The Rust transactional CRUD implementation applies these checks atomically to persisted records. Advanced concurrent mutation and storage recreation scenarios have been verified in Phase 3A.6.
 
 ## Backup and Recovery
 
@@ -333,7 +333,30 @@ Update accepts an explicit timestamp and preserves monotonic updated_at values. 
 
 Dropping an unpolled operation does not submit a transaction. Dropping a caller after submission does not cancel the transaction: a background task retains callback ownership until a terminal event and releases callbacks before delivering the result. Tests verify commit, rollback and release of captured resources after caller cancellation. This is not a comprehensive browser memory-leak analysis.
 
-The JavaScript storage implementation remains in place until advanced concurrency, transaction integrity and final migration regression checks are complete (3A.6-3A.8). The worker and application-facing client will remain thin adapters around the Rust implementation.
+### Concurrency and generation protection
+
+Phase 3A.6 adds 16 integration tests using independent IndexedDB connections. Concurrent operations are submitted before yielding to the browser; overlapping read-write transactions are serialized by IndexedDB.
+
+| Scenario | Verified behavior |
+|---|---|
+| Concurrent creation | One successful installation per account; duplicates rejected without overwriting |
+| Concurrent updates | One successful revision update; competing stale updates return VaultConflict |
+| Conflict recovery | Refreshing the persisted snapshot permits a subsequent valid update |
+| Update before removal | Stale removal returns VaultConflict; updated record is preserved |
+| Removal before update | Update returns VaultNotFound; deleted record is not recreated |
+| Concurrent removal | One successful removal; competing removal returns VaultNotFound |
+| Different accounts | Mutations preserve unrelated records |
+| Vault recreation | Fresh generation even when vault identity, envelope and revision are unchanged |
+| Reused creation input | Each successful installation receives a fresh generation without modifying caller input |
+| Stale and current generations | Stale updates and removals return VaultConflict without preventing current mutations |
+
+Generation checks prevent the ABA scenario in which a deleted vault is recreated with the same vault_id and revision. The generation identifier distinguishes local installations; it is not cryptographic rollback protection. Repeated creation tests check observed generation uniqueness, not mathematical uniqueness.
+
+Concurrency tests reuse valid encrypted envelope fixtures generated with the default KDF parameters to reduce repeated Argon2id work. The retry test verifies storage-level conflict recovery using a valid replacement envelope; cryptographic recovery from the winning envelope remains part of Phase 3B. No production code or dependency changes were needed.
+
+Tests exercise multiple connections within one execution context, separately in Window and dedicated Worker configurations. Simultaneous access across distinct tabs or workers is not yet verified. Storage recreation from a valid record is not end-to-end cryptographic backup restoration.
+
+The JavaScript storage implementation remains in place until transaction integrity and final migration regression checks are complete (3A.7-3A.8). The worker and application-facing client will remain thin adapters around the Rust implementation.
 
 ## Security Model and Limitations
 
@@ -404,6 +427,20 @@ The WASM suite contains the previous 62 connection tests, 24 record codec tests,
 
 Coverage includes record conversion, malformed and unsupported records, duplicate creation, account isolation, persistence across reopening, envelope replacement, removal, stale identity/generation/revision rejection, monotonic timestamps, transaction rollback and caller cancellation. Advanced concurrent mutations and restoration, additional failure injection and application worker integration remain pending. Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun at this checkpoint.
 
+Phase 3A.6 concurrency and generation protection checkpoint on 2026-12-03:
+
+| Test group | Passed | Execution time |
+|---|---:|---:|
+| crypto_core (native) | 128 | 18.36 s |
+| crypto_storage (native) | 98 | 5.25 s |
+| crypto_wasm (native) | 78 | 18.06 s |
+| crypto_storage (Window) | 132 | 17.31 s |
+| crypto_storage (dedicated Worker) | 132 | 17.61 s |
+
+The WASM suite contains 62 connection-related tests, 24 record codec tests, 10 transaction tests and 36 vault storage integration tests, including 16 new concurrency and generation tests. The final regression verifies 436 distinct Rust test cases through 568 successful executions, with no failures or ignored tests. Execution times exclude runner startup. Native and WASM workspace checks, strict Clippy for all targets on both platforms, formatting and Git diff checks passed. Only vault_storage_tests.rs changed during this implementation checkpoint; no production code or dependencies changed.
+
+Window and Worker identification relies on the reported configuration changes, as above. JavaScript suites and release builds were not rerun. Additional transaction failure injection, cross-context concurrency and application worker integration remain pending.
+
 These are development verification results, not an independent security audit. The worker is an execution isolation mechanism, not a security boundary against malicious same-origin JavaScript. Abrupt termination does not guarantee memory erasure. Admission limits are not total memory limits. See the component documentation for details.
 
 ## Development Roadmap
@@ -412,7 +449,7 @@ These are development verification results, not an independent security audit. T
 |---|---|---|
 | 1 | Independent cryptographic core | Implemented and committed |
 | 2 | WASM bindings and worker runtime | Implemented, tested and committed |
-| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management and transactional CRUD verified |
+| 3 | Rust IndexedDB vault persistence and browser SDK | In progress; native model, IndexedDB connection management and transactional CRUD and advanced concurrency verified |
 | 4 | Open WebUI API compatibility investigation | Planned |
 | 5 | Open WebUI key management interface | Planned |
 | 6 | Encrypted chat persistence, ownership API and inference integration | Planned |
@@ -434,10 +471,15 @@ These are development verification results, not an independent security audit. T
 | 3A.5.3 | Read and create | Verified |
 | 3A.5.4 | Update and remove | Verified |
 | 3A.5.5 | Caller cancellation and final CRUD regression | Verified |
-| 3A.6 | Advanced concurrency and generation protection | Next |
-| 3A.7 | Transaction integrity and failure handling | Pending |
+| 3A.6.1 | Concurrent creation protection | Verified |
+| 3A.6.2 | Concurrent update protection | Verified |
+| 3A.6.3 | Concurrent update and removal | Verified |
+| 3A.6.4 | Generation protection and ABA scenarios | Verified |
+| 3A.6.5 | Final native, Window and dedicated Worker regression | Verified |
+| 3A.7 | Transaction integrity and failure handling | Next |
 | 3A.8 | Regression verification and JavaScript storage removal | Pending |
 | 3B | Persistent vault lifecycle | Pending |
 | 3C | Compact browser SDK distribution | Pending |
+| Phase 3 final | Regression and architecture documentation (architecture.md and editable SVG diagrams) | Pending |
 
 Before inference integration, verify temporary chat handling, plaintext response buffers, logs, caches, files and other persistence paths. Remote inference still requires plaintext unless a separate confidential inference architecture is introduced.

@@ -1,6 +1,10 @@
 //! Integration tests for persistent vault CRUD operations.
 
-use std::cell::OnceCell;
+use std::{
+    cell::OnceCell,
+    future::Future,
+    task::{Context, Waker},
+};
 
 use crypto_core::{
     context::VaultIdentity, envelope::MasterKeyEnvelope, key_derivation::KdfParameters,
@@ -23,6 +27,9 @@ const TIMESTAMP: u64 = 1_796_202_000_000;
 
 thread_local! {
     static ENVELOPE: OnceCell<String> = const { OnceCell::new() };
+    static UPDATED_ENVELOPE_A: OnceCell<String> = const { OnceCell::new() };
+    static UPDATED_ENVELOPE_B: OnceCell<String> = const { OnceCell::new() };
+    static RETRY_ENVELOPE: OnceCell<String> = const { OnceCell::new() };
 }
 
 fn make_record(account_id: &str) -> VaultRecord {
@@ -497,4 +504,906 @@ async fn preserves_timestamp_when_updating_with_older_clock() {
     assert_eq!(updated.revision(), 2);
     assert!(storage.get("account").await.unwrap() == Some(updated));
     cleanup(storage).await;
+}
+
+/// Submit two operations before awaiting either result.
+async fn concurrently<A, B>(
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+) -> (A, B) {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+
+    {
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+    }
+
+    (first.await, second.await)
+}
+
+/// Open an independent connection to an existing database.
+async fn open_peer(storage: &VaultStorage) -> VaultStorage {
+    let peer = VaultStorage::new(storage.database_name()).unwrap();
+    peer.open().await.unwrap();
+    peer
+}
+
+/// Verify that exactly one creation succeeded.
+fn creation_winner(
+    first: Result<VaultRecord, StorageError>,
+    second: Result<VaultRecord, StorageError>,
+) -> VaultRecord {
+    match (first, second) {
+        (Ok(record), Err(StorageError::VaultAlreadyExists))
+        | (Err(StorageError::VaultAlreadyExists), Ok(record)) => record,
+
+        _ => panic!("Expected exactly one successful vault creation"),
+    }
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_creation_same_account() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let first_record = make_record("account");
+
+    let second_record = VaultRecord::create(
+        "account",
+        first_record.vault_id(),
+        first_record.master_envelope(),
+        TIMESTAMP + 1000,
+    )
+    .unwrap();
+
+    let (first_result, second_result) =
+        concurrently(first.create(&first_record), second.create(&second_record)).await;
+
+    let winner = creation_winner(first_result, second_result);
+
+    assert_eq!(winner.revision(), 1);
+
+    assert!(
+        winner.created_at() == first_record.created_at()
+            || winner.created_at() == second_record.created_at()
+    );
+
+    assert!(first.get("account").await.unwrap() == Some(winner.clone()));
+    assert!(second.get("account").await.unwrap() == Some(winner));
+
+    // Both connections must remain usable after the conflict.
+    assert!(first.create(&make_record("first-recovery")).await.is_ok());
+    assert!(second.create(&make_record("second-recovery")).await.is_ok());
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_creation_reused_record() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = make_record("account");
+    let snapshot = original.clone();
+
+    let (first_result, second_result) =
+        concurrently(first.create(&original), second.create(&original)).await;
+
+    let winner = creation_winner(first_result, second_result);
+
+    assert!(original == snapshot);
+
+    assert_ne!(winner.generation_id(), original.generation_id());
+
+    assert_eq!(winner.vault_id(), original.vault_id());
+    assert_eq!(winner.revision(), original.revision());
+    assert_eq!(winner.master_envelope(), original.master_envelope());
+
+    assert!(first.get("account").await.unwrap() == Some(winner.clone()));
+    assert!(second.get("account").await.unwrap() == Some(winner));
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_creation_different_accounts() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let first_record = make_record("first");
+    let second_record = make_record("second");
+
+    let (first_result, second_result) =
+        concurrently(first.create(&first_record), second.create(&second_record)).await;
+
+    let first_created = first_result.unwrap();
+    let second_created = second_result.unwrap();
+
+    assert_ne!(
+        first_created.generation_id(),
+        second_created.generation_id()
+    );
+
+    assert_eq!(first_created.account_id(), "first");
+    assert_eq!(second_created.account_id(), "second");
+
+    for storage in [&first, &second] {
+        assert!(storage.get("first").await.unwrap() == Some(first_created.clone()));
+
+        assert!(storage.get("second").await.unwrap() == Some(second_created.clone()));
+
+        assert!(storage.get("missing").await.unwrap().is_none());
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_creation_multiple_connections() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+    let third = open_peer(&first).await;
+
+    let original = make_record("account");
+
+    let mut first_operation = Box::pin(first.create(&original));
+    let mut second_operation = Box::pin(second.create(&original));
+    let mut third_operation = Box::pin(third.create(&original));
+
+    {
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(first_operation.as_mut().poll(&mut context).is_pending());
+        assert!(second_operation.as_mut().poll(&mut context).is_pending());
+        assert!(third_operation.as_mut().poll(&mut context).is_pending());
+    }
+
+    let results = [
+        first_operation.await,
+        second_operation.await,
+        third_operation.await,
+    ];
+
+    let mut winner = None;
+    let mut conflicts = 0;
+
+    for result in results {
+        match result {
+            Ok(record) => {
+                assert!(winner.is_none());
+                winner = Some(record);
+            }
+
+            Err(StorageError::VaultAlreadyExists) => {
+                conflicts += 1;
+            }
+
+            Err(error) => {
+                panic!("Unexpected creation error: {error}");
+            }
+        }
+    }
+
+    let winner = winner.expect("Expected one successful creation");
+
+    assert_eq!(conflicts, 2);
+    assert_eq!(winner.revision(), 1);
+
+    for storage in [&first, &second, &third] {
+        assert!(storage.get("account").await.unwrap() == Some(winner.clone()));
+    }
+
+    third.close();
+    second.close();
+    cleanup(first).await;
+}
+
+/// Submit an update using the identity and revision of a known record.
+async fn update_from_record(
+    storage: &VaultStorage,
+    record: &VaultRecord,
+    envelope: &str,
+    timestamp: u64,
+) -> Result<VaultRecord, StorageError> {
+    storage
+        .update(
+            record.account_id(),
+            record.vault_id(),
+            record.generation_id(),
+            record.revision(),
+            envelope,
+            timestamp,
+        )
+        .await
+}
+
+/// Verify that exactly one concurrent update succeeded.
+fn update_winner(
+    first: Result<VaultRecord, StorageError>,
+    second: Result<VaultRecord, StorageError>,
+) -> VaultRecord {
+    match (first, second) {
+        (Ok(record), Err(StorageError::VaultConflict))
+        | (Err(StorageError::VaultConflict), Ok(record)) => record,
+
+        _ => panic!("Expected exactly one successful vault update"),
+    }
+}
+
+/// Return the first reusable replacement envelope.
+fn replacement_envelope_a() -> String {
+    UPDATED_ENVELOPE_A.with(|envelope| {
+        envelope
+            .get_or_init(|| updated_envelope(&make_record("fixture")))
+            .clone()
+    })
+}
+
+/// Return an independently generated replacement envelope.
+fn replacement_envelope_b() -> String {
+    UPDATED_ENVELOPE_B.with(|envelope| {
+        envelope
+            .get_or_init(|| updated_envelope(&make_record("fixture")))
+            .clone()
+    })
+}
+
+/// Return a reusable envelope for subsequent revision updates.
+fn retry_envelope_fixture() -> String {
+    RETRY_ENVELOPE.with(|envelope| {
+        envelope
+            .get_or_init(|| {
+                let current = MasterKeyEnvelope::from_json(&replacement_envelope_a()).unwrap();
+
+                crypto_core::backup::change_passphrase(
+                    &current,
+                    &current.identity(),
+                    b"updated-vault-storage-test-passphrase",
+                    b"retry-vault-storage-test-passphrase",
+                    &KdfParameters::default(),
+                )
+                .unwrap()
+                .to_json()
+                .unwrap()
+            })
+            .clone()
+    })
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_same_revision() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+    let snapshot = second.get("account").await.unwrap().unwrap();
+
+    assert!(original == snapshot);
+
+    let first_envelope = replacement_envelope_a();
+    let second_envelope = replacement_envelope_b();
+
+    assert_ne!(first_envelope, second_envelope);
+
+    let (first_result, second_result) = concurrently(
+        update_from_record(&first, &original, &first_envelope, TIMESTAMP + 1000),
+        update_from_record(&second, &snapshot, &second_envelope, TIMESTAMP + 2000),
+    )
+    .await;
+
+    let winner = update_winner(first_result, second_result);
+
+    let first_expected = original.revise(&first_envelope, TIMESTAMP + 1000).unwrap();
+
+    let second_expected = original.revise(&second_envelope, TIMESTAMP + 2000).unwrap();
+
+    assert!(winner == first_expected || winner == second_expected);
+
+    assert_eq!(winner.revision(), original.revision() + 1);
+    assert_eq!(winner.vault_id(), original.vault_id());
+    assert_eq!(winner.generation_id(), original.generation_id());
+    assert_eq!(winner.created_at(), original.created_at());
+
+    for storage in [&first, &second] {
+        assert!(storage.get("account").await.unwrap() == Some(winner.clone()));
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_multiple_connections() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+    let third = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+
+    let envelope = replacement_envelope_a();
+
+    let mut first_operation = Box::pin(update_from_record(
+        &first,
+        &original,
+        &envelope,
+        TIMESTAMP + 1000,
+    ));
+
+    let mut second_operation = Box::pin(update_from_record(
+        &second,
+        &original,
+        &envelope,
+        TIMESTAMP + 2000,
+    ));
+
+    let mut third_operation = Box::pin(update_from_record(
+        &third,
+        &original,
+        &envelope,
+        TIMESTAMP + 3000,
+    ));
+
+    {
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(first_operation.as_mut().poll(&mut context).is_pending());
+        assert!(second_operation.as_mut().poll(&mut context).is_pending());
+        assert!(third_operation.as_mut().poll(&mut context).is_pending());
+    }
+
+    let results = [
+        first_operation.await,
+        second_operation.await,
+        third_operation.await,
+    ];
+
+    let mut winner = None;
+    let mut conflicts = 0;
+
+    for (index, result) in results.into_iter().enumerate() {
+        match result {
+            Ok(record) => {
+                assert!(winner.is_none());
+
+                let timestamp = TIMESTAMP + (index as u64 + 1) * 1000;
+
+                assert!(record == original.revise(&envelope, timestamp).unwrap());
+
+                winner = Some(record);
+            }
+
+            Err(StorageError::VaultConflict) => {
+                conflicts += 1;
+            }
+
+            Err(error) => {
+                panic!("Unexpected update error: {error}");
+            }
+        }
+    }
+
+    let winner = winner.expect("Expected one successful update");
+
+    assert_eq!(conflicts, 2);
+    assert_eq!(winner.revision(), original.revision() + 1);
+
+    for storage in [&first, &second, &third] {
+        assert!(storage.get("account").await.unwrap() == Some(winner.clone()));
+    }
+
+    third.close();
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_different_accounts() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let first_record = first.create(&make_record("first")).await.unwrap();
+    let second_record = second.create(&make_record("second")).await.unwrap();
+
+    let first_envelope = replacement_envelope_a();
+    let second_envelope = replacement_envelope_b();
+
+    let (first_result, second_result) = concurrently(
+        update_from_record(&first, &first_record, &first_envelope, TIMESTAMP + 1000),
+        update_from_record(&second, &second_record, &second_envelope, TIMESTAMP + 2000),
+    )
+    .await;
+
+    let first_updated = first_result.unwrap();
+    let second_updated = second_result.unwrap();
+
+    assert!(
+        first_updated
+            == first_record
+                .revise(&first_envelope, TIMESTAMP + 1000)
+                .unwrap()
+    );
+
+    assert!(
+        second_updated
+            == second_record
+                .revise(&second_envelope, TIMESTAMP + 2000)
+                .unwrap()
+    );
+
+    assert_eq!(first_updated.revision(), 2);
+    assert_eq!(second_updated.revision(), 2);
+
+    for storage in [&first, &second] {
+        assert!(storage.get("first").await.unwrap() == Some(first_updated.clone()));
+
+        assert!(storage.get("second").await.unwrap() == Some(second_updated.clone()));
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_retry_after_conflict() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+
+    let first_envelope = replacement_envelope_a();
+    let second_envelope = replacement_envelope_b();
+
+    let (first_result, second_result) = concurrently(
+        update_from_record(&first, &original, &first_envelope, TIMESTAMP + 1000),
+        update_from_record(&second, &original, &second_envelope, TIMESTAMP + 2000),
+    )
+    .await;
+
+    let (winner, losing_storage) = match (first_result, second_result) {
+        (Ok(record), Err(StorageError::VaultConflict)) => (record, &second),
+
+        (Err(StorageError::VaultConflict), Ok(record)) => (record, &first),
+
+        _ => panic!("Expected exactly one successful vault update"),
+    };
+
+    assert!(losing_storage.is_open());
+    assert_eq!(winner.revision(), 2);
+
+    // Refresh the persisted state before constructing a new update.
+    let refreshed = losing_storage.get("account").await.unwrap().unwrap();
+
+    assert!(refreshed == winner);
+
+    // Use a valid replacement envelope for the refreshed vault revision.
+    // Cryptographic passphrase replacement is tested separately.
+    let retry_envelope = retry_envelope_fixture();
+
+    let retried = update_from_record(
+        losing_storage,
+        &refreshed,
+        &retry_envelope,
+        TIMESTAMP + 3000,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(retried.revision(), 3);
+    assert_eq!(retried.vault_id(), original.vault_id());
+    assert_eq!(retried.generation_id(), original.generation_id());
+    assert_eq!(retried.created_at(), original.created_at());
+
+    assert!(retried == refreshed.revise(&retry_envelope, TIMESTAMP + 3000).unwrap());
+
+    for storage in [&first, &second] {
+        assert!(storage.get("account").await.unwrap() == Some(retried.clone()));
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+/// Submit a removal using the identity and revision of a known record.
+async fn remove_from_record(
+    storage: &VaultStorage,
+    record: &VaultRecord,
+) -> Result<(), StorageError> {
+    storage
+        .remove(
+            record.account_id(),
+            record.vault_id(),
+            record.generation_id(),
+            record.revision(),
+        )
+        .await
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_before_removal() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+    let snapshot = second.get("account").await.unwrap().unwrap();
+
+    assert!(original == snapshot);
+
+    let envelope = replacement_envelope_a();
+
+    let (update_result, removal_result) = concurrently(
+        update_from_record(&first, &original, &envelope, TIMESTAMP + 1000),
+        remove_from_record(&second, &snapshot),
+    )
+    .await;
+
+    let updated = update_result.unwrap();
+
+    assert_eq!(removal_result, Err(StorageError::VaultConflict));
+
+    assert_eq!(updated.revision(), 2);
+
+    assert!(updated == original.revise(&envelope, TIMESTAMP + 1000).unwrap());
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+
+        assert!(storage.get("account").await.unwrap() == Some(updated.clone()));
+    }
+
+    // Removal remains possible after refreshing the persisted revision.
+    let refreshed = second.get("account").await.unwrap().unwrap();
+
+    remove_from_record(&second, &refreshed).await.unwrap();
+
+    assert!(first.get("account").await.unwrap().is_none());
+    assert!(second.get("account").await.unwrap().is_none());
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_removal_before_update() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+    let snapshot = second.get("account").await.unwrap().unwrap();
+
+    assert!(original == snapshot);
+
+    let envelope = replacement_envelope_a();
+
+    let (removal_result, update_result) = concurrently(
+        remove_from_record(&first, &original),
+        update_from_record(&second, &snapshot, &envelope, TIMESTAMP + 1000),
+    )
+    .await;
+
+    removal_result.unwrap();
+
+    assert!(matches!(update_result, Err(StorageError::VaultNotFound)));
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+        assert!(storage.get("account").await.unwrap().is_none());
+    }
+
+    // Verify that the rejected update did not persist any data.
+    first.close();
+    first.open().await.unwrap();
+
+    assert!(first.get("account").await.unwrap().is_none());
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_removal_same_revision() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+    let snapshot = second.get("account").await.unwrap().unwrap();
+
+    let (first_result, second_result) = concurrently(
+        remove_from_record(&first, &original),
+        remove_from_record(&second, &snapshot),
+    )
+    .await;
+
+    assert!(matches!(
+        (first_result, second_result),
+        (Ok(()), Err(StorageError::VaultNotFound)) | (Err(StorageError::VaultNotFound), Ok(()))
+    ));
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+        assert!(storage.get("account").await.unwrap().is_none());
+    }
+
+    // Both connections remain usable after the competing removals.
+    let first_created = first.create(&make_record("first-recovery")).await.unwrap();
+
+    let second_created = second
+        .create(&make_record("second-recovery"))
+        .await
+        .unwrap();
+
+    assert!(second.get("first-recovery").await.unwrap() == Some(first_created));
+
+    assert!(first.get("second-recovery").await.unwrap() == Some(second_created));
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_update_and_removal_different_accounts() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let first_record = first.create(&make_record("first")).await.unwrap();
+    let second_record = second.create(&make_record("second")).await.unwrap();
+    let untouched = first.create(&make_record("untouched")).await.unwrap();
+
+    let envelope = replacement_envelope_a();
+
+    let (update_result, removal_result) = concurrently(
+        update_from_record(&first, &first_record, &envelope, TIMESTAMP + 1000),
+        remove_from_record(&second, &second_record),
+    )
+    .await;
+
+    let updated = update_result.unwrap();
+
+    removal_result.unwrap();
+
+    assert_eq!(updated.revision(), 2);
+
+    assert!(updated == first_record.revise(&envelope, TIMESTAMP + 1000).unwrap());
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+
+        assert!(storage.get("first").await.unwrap() == Some(updated.clone()));
+
+        assert!(storage.get("second").await.unwrap().is_none());
+
+        assert!(storage.get("untouched").await.unwrap() == Some(untouched.clone()));
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn generation_same_vault_restoration() {
+    let storage = open_storage().await;
+
+    let original = storage.create(&make_record("account")).await.unwrap();
+
+    remove_from_record(&storage, &original).await.unwrap();
+
+    assert!(storage.get("account").await.unwrap().is_none());
+
+    let restored = storage.create(&original).await.unwrap();
+
+    assert_eq!(restored.account_id(), original.account_id());
+    assert_eq!(restored.vault_id(), original.vault_id());
+    assert_eq!(restored.master_envelope(), original.master_envelope());
+    assert_eq!(restored.revision(), original.revision());
+    assert_eq!(restored.created_at(), original.created_at());
+    assert_eq!(restored.updated_at(), original.updated_at());
+
+    assert_ne!(restored.generation_id(), original.generation_id());
+
+    assert_eq!(restored.revision(), 1);
+
+    assert!(storage.get("account").await.unwrap() == Some(restored.clone()));
+
+    // The new generation must survive connection reopening.
+    storage.close();
+    storage.open().await.unwrap();
+
+    assert!(storage.get("account").await.unwrap() == Some(restored));
+
+    cleanup(storage).await;
+}
+
+#[wasm_bindgen_test]
+async fn generation_reused_creation_record() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = make_record("account");
+    let snapshot = original.clone();
+
+    let mut generations = vec![original.generation_id()];
+
+    for index in 0..5 {
+        let storage = if index % 2 == 0 { &first } else { &second };
+
+        let created = storage.create(&original).await.unwrap();
+
+        assert!(!generations.contains(&created.generation_id()));
+
+        generations.push(created.generation_id());
+
+        assert_eq!(created.account_id(), original.account_id());
+        assert_eq!(created.vault_id(), original.vault_id());
+        assert_eq!(created.master_envelope(), original.master_envelope());
+        assert_eq!(created.revision(), 1);
+        assert_eq!(created.created_at(), original.created_at());
+        assert_eq!(created.updated_at(), original.updated_at());
+
+        for peer in [&first, &second] {
+            assert!(peer.get("account").await.unwrap() == Some(created.clone()));
+        }
+
+        remove_from_record(storage, &created).await.unwrap();
+
+        for peer in [&first, &second] {
+            assert!(peer.get("account").await.unwrap().is_none());
+        }
+    }
+
+    assert_eq!(generations.len(), 6);
+
+    // Persistent creation must never mutate the caller's record.
+    assert!(original == snapshot);
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn generation_stale_connection_after_restoration() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+
+    let stale = second.get("account").await.unwrap().unwrap();
+
+    assert!(original == stale);
+
+    remove_from_record(&first, &original).await.unwrap();
+
+    assert!(second.get("account").await.unwrap().is_none());
+
+    let restored = first.create(&original).await.unwrap();
+
+    // Reproduce the ABA scenario.
+    assert_eq!(restored.account_id(), stale.account_id());
+    assert_eq!(restored.vault_id(), stale.vault_id());
+    assert_eq!(restored.revision(), stale.revision());
+    assert_eq!(restored.master_envelope(), stale.master_envelope());
+
+    assert_ne!(restored.generation_id(), stale.generation_id());
+
+    let envelope = replacement_envelope_a();
+
+    // A previously valid update must now be rejected.
+    assert!(matches!(
+        update_from_record(&second, &stale, &envelope, TIMESTAMP + 1000,).await,
+        Err(StorageError::VaultConflict)
+    ));
+
+    assert!(first.get("account").await.unwrap() == Some(restored.clone()));
+
+    // A previously valid removal must also be rejected.
+    assert_eq!(
+        remove_from_record(&second, &stale).await,
+        Err(StorageError::VaultConflict)
+    );
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+        assert!(storage.get("account").await.unwrap() == Some(restored.clone()));
+    }
+
+    // Refreshing the persisted generation permits a valid mutation.
+    let refreshed = second.get("account").await.unwrap().unwrap();
+
+    let updated = update_from_record(&second, &refreshed, &envelope, TIMESTAMP + 2000)
+        .await
+        .unwrap();
+
+    assert_eq!(updated.revision(), 2);
+    assert_eq!(updated.generation_id(), restored.generation_id());
+
+    assert!(updated == restored.revise(&envelope, TIMESTAMP + 2000).unwrap());
+
+    for storage in [&first, &second] {
+        assert!(storage.get("account").await.unwrap() == Some(updated.clone()));
+    }
+
+    second.close();
+    cleanup(first).await;
+}
+
+#[wasm_bindgen_test]
+async fn generation_concurrent_stale_and_current_mutations() {
+    let first = open_storage().await;
+    let second = open_peer(&first).await;
+
+    let original = first.create(&make_record("account")).await.unwrap();
+
+    let stale = second.get("account").await.unwrap().unwrap();
+
+    remove_from_record(&first, &original).await.unwrap();
+
+    let restored = first.create(&original).await.unwrap();
+
+    assert_eq!(restored.vault_id(), stale.vault_id());
+    assert_eq!(restored.revision(), stale.revision());
+    assert_ne!(restored.generation_id(), stale.generation_id());
+
+    let stale_envelope = replacement_envelope_a();
+    let current_envelope = replacement_envelope_b();
+
+    assert_ne!(stale_envelope, current_envelope);
+
+    // A stale update must not prevent a current update.
+    let (stale_result, current_result) = concurrently(
+        update_from_record(&second, &stale, &stale_envelope, TIMESTAMP + 1000),
+        update_from_record(&first, &restored, &current_envelope, TIMESTAMP + 2000),
+    )
+    .await;
+
+    assert!(matches!(stale_result, Err(StorageError::VaultConflict)));
+
+    let updated = current_result.unwrap();
+
+    assert_eq!(updated.revision(), 2);
+    assert_eq!(updated.generation_id(), restored.generation_id());
+
+    assert!(
+        updated
+            == restored
+                .revise(&current_envelope, TIMESTAMP + 2000)
+                .unwrap()
+    );
+
+    for storage in [&first, &second] {
+        assert!(storage.get("account").await.unwrap() == Some(updated.clone()));
+    }
+
+    // Recreate the vault again to reproduce matching revisions.
+    remove_from_record(&first, &updated).await.unwrap();
+
+    let recreated = first.create(&original).await.unwrap();
+
+    assert_eq!(recreated.vault_id(), stale.vault_id());
+    assert_eq!(recreated.revision(), stale.revision());
+
+    assert_ne!(recreated.generation_id(), stale.generation_id());
+    assert_ne!(recreated.generation_id(), restored.generation_id());
+
+    // A stale removal must not prevent a current removal.
+    let (stale_result, current_result) = concurrently(
+        remove_from_record(&second, &stale),
+        remove_from_record(&first, &recreated),
+    )
+    .await;
+
+    assert_eq!(stale_result, Err(StorageError::VaultConflict));
+
+    current_result.unwrap();
+
+    for storage in [&first, &second] {
+        assert!(storage.is_open());
+        assert!(storage.get("account").await.unwrap().is_none());
+    }
+
+    second.close();
+    cleanup(first).await;
 }
