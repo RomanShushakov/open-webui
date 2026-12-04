@@ -49,6 +49,7 @@ export default defineConfig({
 		sourcemap: true
 	},
 	optimizeDeps: {
+		exclude: ['resource-encryption'],
 		esbuildOptions: { target: 'es2022' }
 	},
 	server: {
