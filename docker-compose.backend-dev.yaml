@@ -1,0 +1,7 @@
+---
+services:
+  open-webui:
+    environment:
+      WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key
+    volumes:
+      - ./backend/open_webui:/app/backend/open_webui
