@@ -61,6 +61,58 @@ Browser plaintext -> remote inference / tools (separate processing path)
 
 The implemented PoC uses opaque resource envelope persistence with the encrypted master envelope retained locally. The agreed resource granularity and metadata policy are recorded below. The encrypted_chat table and /api/v1/encrypted-chats API are implemented. SQLite migration e8a4c2f91b63 was verified. The API stores independent header/body identities and envelopes, owner/vault IDs, timestamps and revisions. PostgreSQL execution remains pending.
 
++-----------------------------------------------------------+
+|                     Browser / Open WebUI                  |
+|                                                           |
+|   +---------------------------------------------------+   |
+|   |              Encrypted Chat Workspace             |   |
+|   |                                                   |   |
+|   |   User messages, assistant responses, context     |   |
+|   +----------+----------------------------+-----------+   |
+|              |                            |               |
+|              v                            v               |
+|   +----------------------+     +----------------------+   |
+|   | Resource Encryption  |     |   Inference Client   |   |
+|   | SDK                  |     |                      |   |
+|   |                      |     |   Stateless requests |   |
+|   | Web Worker           |     |   Complete context   |   |
+|   | Rust / WASM          |     |   Streaming          |   |
+|   +----------+-----------+     +----------+-----------+   |
+|              |                            |               |
+|   +----------+-----------+                |               |
+|   | IndexedDB            |                |               |
+|   | Encrypted vault      |                |               |
+|   +----------------------+                |               |
+|              |                            |               |
++--------------|----------------------------|---------------+
+               |                            |
+       Encrypted envelopes          Plaintext context
+               |                            |
+               v                            v
++-----------------------------------------------------------+
+|                    Open WebUI Backend                     |
+|                                                           |
+|   +----------------------+     +----------------------+   |
+|   | Encrypted Chat API   |     | Chat Completion API  |   |
+|   |                      |     |                      |   |
+|   | Ownership            |     | Stateless inference  |   |
+|   | Identity validation  |     | No ordinary chat ID  |   |
+|   | Revision control     |     | No chat persistence  |   |
+|   +----------+-----------+     +----------+-----------+   |
+|              |                            |               |
++--------------|----------------------------|---------------+
+               |                            |
+               v                            v
+   +-----------------------+     +----------------------+
+   | Relational Database   |     | Inference Provider   |
+   |                       |     |                      |
+   | encrypted_chat        |     | Ollama / LLM         |
+   |                       |     |                      |
+   | Encrypted header      |     | Plaintext processing |
+   | Encrypted body        |     | Streaming response   |
+   | Technical metadata    |     |                      |
+   +-----------------------+     +----------------------+
+
 ## 7. Application security requirements
 
 - Authenticate accounts and enforce resource ownership and authorization on the backend.
@@ -151,6 +203,75 @@ processing boundary.
 
 Complete inference infrastructure confidentiality requires
 separate verification.
+
+ Browser / Workspace       Encryption SDK       Backend / DB          LLM
+         |                        |                   |                |
+         | Create chat            |                   |                |
+         |----------------------->|                   |                |
+         |<-----------------------|                   |                |
+         | Encrypted envelopes    |                   |                |
+         |------------------------------------------->|                |
+         |<-------------------------------------------|                |
+         |                        |          Revision 1                |
+         |                        |                   |                |
+         | Add user message       |                   |                |
+         |----------------------->|                   |                |
+         |<-----------------------|                   |                |
+         | Save encrypted chat    |                   |                |
+         |------------------------------------------->|                |
+         |<-------------------------------------------|                |
+         |                        |          Revision 2                |
+         |                        |                   |                |
+         | Submit plaintext conversation context      |                |
+         |------------------------------------------->|--------------->|
+         |                        |                   |                |
+         |<-------------------------------------------|<---------------|
+         | Stream assistant response                  |                |
+         |                        |                   |                |
+         | Generation completed   |                   |                |
+         |----------------------->|                   |                |
+         |<-----------------------|                   |                |
+         | Save encrypted chat    |                   |                |
+         |------------------------------------------->|                |
+         |<-------------------------------------------|                |
+         |                        |          Revision 3                |
+         |                        |                   |                |
+         | ... Browser closed / another browser ...   |                |
+         |                        |                   |                |
+         | Unlock restored vault  |                   |                |
+         |----------------------->|                   |                |
+         |<-----------------------|                   |                |
+         |                        |                   |                |
+         | Retrieve encrypted conversation            |                |
+         |------------------------------------------->|                |
+         |<-------------------------------------------|                |
+         |                        |                   |                |
+         | Decrypt conversation   |                   |                |
+         |----------------------->|                   |                |
+         |<-----------------------|                   |                |
+         |                        |                   |                |
+         | Reconstructed history  |                   |                |
+         | Continue conversation  |                   |                |
+         |                        |                   |                |
+
+The encrypted persistence and inference paths are independent.
+
+Conversation content is encrypted before submission to the
+encrypted chat API. The relational database stores encrypted
+resource envelopes and technical metadata.
+
+Inference receives the required plaintext conversation context
+through the existing stateless completion endpoint. Ordinary
+server-side chat management is not required.
+
+The browser reconstructs conversation history by decrypting
+persisted resources using the account vault.
+
+This architecture protects persisted conversation content,
+but does not provide confidential remote computation.
+Inference services remain within the trusted processing
+boundary. Logs, caches and other potential plaintext retention
+paths require separate security verification.
 
 ## 9. Open decisions and investigations
 
