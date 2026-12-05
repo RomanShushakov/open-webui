@@ -173,6 +173,64 @@ export class EncryptionVaultController {
   }
 
 
+  // Reconcile vault state after a failed resource operation.
+
+  async reconcileResourceFailure(
+    access: EncryptionResourceAccess,
+    error: unknown
+  ): Promise<void> {
+    this.assertResourceAccess(access);
+
+    const session = this.getResourceSession(access);
+
+    const code = errorCode(error);
+
+    try {
+      const status = await session.client.status();
+
+      this.assertResourceAccess(access);
+
+      const vaultId = await session.client.vaultId();
+
+      this.assertResourceAccess(access);
+
+      if (
+        status === 'unlocked' &&
+        vaultId === access.vaultId
+      ) {
+        return;
+      }
+
+      this.invalidateResourceAccess();
+
+      this.publish({
+        accountId: access.accountId,
+        runtimeStatus: 'ready',
+        status,
+        vaultId,
+        operation: null,
+        error: { code }
+      });
+    } catch (reconciliationError) {
+      this.assertResourceAccess(access);
+
+      this.generation += 1;
+
+      this.invalidateResourceAccess();
+
+      this.manager.terminate();
+
+      this.publish({
+        ...initialState(access.accountId),
+        runtimeStatus: 'failed',
+        error: {
+          code: errorCode(reconciliationError)
+        }
+      });
+    }
+  }
+
+
   // Invalidate existing resource access authorizations.
 
   private invalidateResourceAccess(): void {

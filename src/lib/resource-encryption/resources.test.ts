@@ -823,6 +823,44 @@ describe('EncryptionResourceController', () => {
   });
 
 
+  // Persistent vault failure reconciliation.
+
+  it('invalidates resource access after a persistent vault conflict', async () => {
+    await createVault();
+
+    const client = sdk.instances[0];
+
+    const access = vault.getResourceAccess();
+
+    const error = new ResourceEncryptionError(
+      ErrorCode.VAULT_CONFLICT,
+      'Persistent vault record has changed'
+    );
+
+    client.encryptResource.mockImplementationOnce(async () => {
+      client.vaultStatus = 'uninitialized';
+
+      client.vaultId.mockResolvedValueOnce(null);
+
+      throw error;
+    });
+
+    await expect(
+      resources.encryptResource('note', testContent())
+    ).rejects.toBe(error);
+
+    expect(vault.isResourceAccessCurrent(access)).toBe(false);
+
+    expect(() => vault.getResourceAccess()).toThrow();
+
+    expect(client.state).toBe('ready');
+
+    expect(client.terminate).not.toHaveBeenCalled();
+
+    expect(sdk.instances).toHaveLength(1);
+  });
+
+
   // SDK session identity enforcement.
 
   it('rejects resource access after a Worker failure without creating a replacement', async () => {

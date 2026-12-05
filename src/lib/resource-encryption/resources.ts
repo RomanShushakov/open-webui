@@ -165,6 +165,11 @@ export class EncryptionResourceController {
     } catch (error) {
       this.vault.assertResourceAccess(access);
 
+      await this.vault.reconcileResourceFailure(
+        access,
+        error
+      );
+
       throw error;
     }
 
