@@ -896,4 +896,256 @@ describe('EncryptionResourceController', () => {
       sdk.instances[1].encryptResource
     ).toHaveBeenCalledTimes(1);
   });
+
+
+  // Runtime failure propagation.
+
+  it('rejects pending encryption after a Worker failure', async () => {
+    await createVault();
+
+    const client = sdk.instances[0];
+
+    const completion = deferred<string>();
+
+    const access = vault.getResourceAccess();
+
+    const content = testContent();
+
+    const original = new Uint8Array(content);
+
+    client.encryptResource.mockImplementationOnce(() => {
+      return completion.promise;
+    });
+
+    const pending = resources.encryptResource('note', content);
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    const privateContent =
+      client.encryptResource.mock.calls[0][1];
+
+    client.state = 'failed';
+
+    expect(vault.isResourceAccessCurrent(access)).toBe(false);
+
+    expect(() => vault.getResourceAccess()).toThrow();
+
+    completion.reject(
+      new ResourceEncryptionError(
+        ErrorCode.WORKER_FAILED,
+        'Simulated Worker failure'
+      )
+    );
+
+    await result;
+
+    expect(privateContent.every((byte) => byte === 0)).toBe(true);
+
+    expect(content).toEqual(original);
+
+    expect(sdk.instances).toHaveLength(1);
+
+    expect(client.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards obsolete plaintext after a Worker failure', async () => {
+    await createVault();
+
+    const client = sdk.instances[0];
+
+    const completion = deferred<Uint8Array<ArrayBuffer>>();
+
+    const plaintext = testContent();
+
+    const access = vault.getResourceAccess();
+
+    client.decryptResource.mockImplementationOnce(() => {
+      return completion.promise;
+    });
+
+    const pending = resources.decryptResource(
+      'note',
+      RESOURCE_ID,
+      ENVELOPE
+    );
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    client.state = 'failed';
+
+    expect(vault.isResourceAccessCurrent(access)).toBe(false);
+
+    completion.resolve(plaintext);
+
+    await result;
+
+    expect(plaintext.every((byte) => byte === 0)).toBe(true);
+
+    expect(sdk.instances).toHaveLength(1);
+
+    expect(client.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects obsolete resource updates after unexpected termination', async () => {
+    await createVault();
+
+    const client = sdk.instances[0];
+
+    const completion = deferred<string>();
+
+    const content = testContent();
+
+    const original = new Uint8Array(content);
+
+    const access = vault.getResourceAccess();
+
+    client.updateResource.mockImplementationOnce(() => {
+      return completion.promise;
+    });
+
+    const pending = resources.updateResource(
+      'chat',
+      RESOURCE_ID,
+      ENVELOPE,
+      content
+    );
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    const privateContent =
+      client.updateResource.mock.calls[0][3];
+
+    client.state = 'terminated';
+
+    expect(vault.isResourceAccessCurrent(access)).toBe(false);
+
+    completion.resolve('obsolete-updated-envelope');
+
+    await result;
+
+    expect(privateContent.every((byte) => byte === 0)).toBe(true);
+
+    expect(content).toEqual(original);
+
+    expect(sdk.instances).toHaveLength(1);
+  });
+
+  it('discards obsolete plaintext without affecting a recovered session', async () => {
+    await createVault();
+
+    const previousClient = sdk.instances[0];
+
+    const previousAccess = vault.getResourceAccess();
+
+    const completion = deferred<Uint8Array<ArrayBuffer>>();
+
+    const plaintext = testContent();
+
+    previousClient.decryptResource.mockImplementationOnce(() => {
+      return completion.promise;
+    });
+
+    const pending = resources.decryptResource(
+      'note',
+      RESOURCE_ID,
+      ENVELOPE
+    );
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    previousClient.state = 'failed';
+
+    await vault.recover();
+
+    await vault.unlock(testPassphrase());
+
+    const currentClient = sdk.instances[1];
+
+    const currentAccess = vault.getResourceAccess();
+
+    expect(vault.isResourceAccessCurrent(previousAccess)).toBe(false);
+
+    expect(vault.isResourceAccessCurrent(currentAccess)).toBe(true);
+
+    completion.resolve(plaintext);
+
+    await result;
+
+    expect(plaintext.every((byte) => byte === 0)).toBe(true);
+
+    expect(vault.isResourceAccessCurrent(currentAccess)).toBe(true);
+
+    expect(currentClient.terminate).not.toHaveBeenCalled();
+
+    expect(sdk.instances).toHaveLength(2);
+
+    await expect(
+      resources.encryptResource('note', testContent())
+    ).resolves.toBe('encrypted-envelope');
+
+    expect(currentClient.encryptResource).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects obsolete resource failures without affecting a recovered session', async () => {
+    await createVault();
+
+    const previousClient = sdk.instances[0];
+
+    const completion = deferred<string>();
+
+    previousClient.encryptResource.mockImplementationOnce(() => {
+      return completion.promise;
+    });
+
+    const pending = resources.encryptResource(
+      'note',
+      testContent()
+    );
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    const privateContent =
+      previousClient.encryptResource.mock.calls[0][1];
+
+    previousClient.state = 'failed';
+
+    await vault.recover();
+
+    await vault.unlock(testPassphrase());
+
+    const currentClient = sdk.instances[1];
+
+    const currentAccess = vault.getResourceAccess();
+
+    completion.reject(
+      new ResourceEncryptionError(
+        ErrorCode.OPERATION_FAILED,
+        'Obsolete resource operation failure'
+      )
+    );
+
+    await result;
+
+    expect(privateContent.every((byte) => byte === 0)).toBe(true);
+
+    expect(vault.isResourceAccessCurrent(currentAccess)).toBe(true);
+
+    expect(currentClient.terminate).not.toHaveBeenCalled();
+
+    expect(sdk.instances).toHaveLength(2);
+
+    await expect(
+      resources.encryptResource('note', testContent())
+    ).resolves.toBe('encrypted-envelope');
+  });
 });
