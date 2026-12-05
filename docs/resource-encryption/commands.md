@@ -147,7 +147,7 @@ Open http://127.0.0.1:5173/encrypted while signed in with an active account.
 
 The frontend foundation includes vault creation, unlocking, locking, backup export and import, passphrase changes, locked local vault removal, and a separate workspace layout and sidebar. Local browser lifecycle checks have been performed, including backup restoration across browsers and light/dark sidebar appearance.
 
-The installed SDK is pinned to 0.1.2. Encrypted chat CRUD, frontend chat persistence, inference integration and production bundle runtime verification remain pending.
+The installed SDK is pinned to 0.1.2. Encrypted chat CRUD, frontend persistence, stateless inference and cross-browser continuation are verified locally. Production bundle runtime verification remains pending.
 
 ## 6. Backend development configuration
 
@@ -323,7 +323,7 @@ The upstream static graph had no missing parents. The new head and applied revis
 
 ## 8. Encrypted chat persistence
 
-The persistence layer uses the existing Open WebUI SQLAlchemy infrastructure and a dedicated `encrypted_chat` table. Header and body columns are intended to contain serialized SDK envelopes, not plaintext chat content. The schema alone does not enforce that contract; API validation and frontend encryption remain to be implemented.
+The persistence layer uses the existing Open WebUI SQLAlchemy infrastructure and a dedicated `encrypted_chat` table. Header and body columns are intended to contain serialized SDK envelopes, not plaintext chat content. The schema alone does not enforce that contract; the implemented API validates envelopes and the frontend encrypts before persistence.
 
 ### 8.1. Migration and model files
 
@@ -394,7 +394,7 @@ Verified on 2026-12-05:
 - Applied revision: `e8a4c2f91b63`.
 - Ten non-null columns: `id`, `user_id`, `vault_id`, `header_resource_id`, `body_resource_id`, `header_envelope`, `body_envelope`, `revision`, `created_at`, `updated_at`.
 - Four indexes: `encrypted_chat_user_vault_updated_idx`, two automatic uniqueness indexes and one automatic primary key index.
-- Initial row count: 0 (will change after persistence integration).
+- Initial row count: 0 before persistence integration.
 
 ### 8.4. Verify SQLAlchemy model integration
 
@@ -414,19 +414,17 @@ PY
 
 Verified: table name `encrypted_chat`, all ten expected columns and successful model import.
 
-### 8.5. Remaining implementation
+### 8.5. Verify API authentication
 
-- Asynchronous database operations and revision checks.
-- Authenticated, owner-scoped encrypted chat API.
-- Envelope validation, resource identity binding and request size limits.
-- Frontend encrypted persistence and lazy loading.
-- Inference, streaming and tool integration without ordinary chat persistence.
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/v1/encrypted-chats/
+```
 
-Add verification commands as these steps are implemented. PostgreSQL execution and downgrade have not been verified by the local SQLite checks.
+Expected without authentication: 401. Cross-account isolation, PostgreSQL execution and downgrade remain unverified.
 
 ## 9. Troubleshoot model availability
 
-A healthy backend does not guarantee that model provider connections are available. If models are missing, first compare the ordinary workspace served by the Docker image (port 3000) with the ordinary Vite workspace (port 5173), using the same account. The encrypted workspace does not yet implement inference or a model selector.
+A healthy backend does not guarantee that model provider connections are available. If models are missing, first compare the ordinary workspace served by the Docker image (port 3000) with the ordinary Vite workspace (port 5173), using the same account. The encrypted workspace now includes inference and a model selector.
 
 Check backend readiness and relevant logs:
 
@@ -458,9 +456,73 @@ Environment variables alone do not establish the effective provider configuratio
 
 In browser developer tools, inspect the authenticated `/api/models` request on each frontend. Compare status codes and whether the returned model list is empty. Do not share authorization headers or cookies. A successful response with no models suggests provider configuration, connectivity or access filtering; a failed request may indicate authentication, proxy or backend issues.
 
-These are diagnostic commands, not a verified fix. Do not reset the database or replace the authentication secret to troubleshoot model availability.
+For the observed stopped Ollama service, recovery was verified using:
 
-## 10. Stop the local environment
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.local.yaml -f docker-compose.backend-dev.yaml up -d ollama
+docker exec open-webui curl -fsS http://ollama:11434/api/tags
+```
+
+Both llama3.2:1b and qwen3:4b were available. Other provider failures require separate diagnosis. Do not reset the database or replace the authentication secret to troubleshoot model availability.
+
+## 10. Encrypted inference and recovery verification
+
+Use the existing vault origin (the verified PoC used http://localhost:5173/encrypted).
+
+1. Unlock, create a chat and select llama3.2:1b or qwen3:4b.
+2. Send `My secret identifier is BLUE-4827. Remember it and reply only with OK.`
+3. Ask `What is my secret identifier? Reply only with the identifier.`
+4. Inspect the second /api/chat/completions payload: three ordered messages, model and stream; no chat_id, parent_id or session_id.
+5. Export the vault backup, sign in with the same account in another browser at the same origin, and import into an empty local vault. Unlock if required and reopen the Qwen conversation.
+6. Select qwen3:4b again and ask `What identifier did I give you at the beginning of this conversation?` Verify five ordered messages and the correct identifier.
+
+Both models and Firefox continuation passed on 2026-12-05. Do not remove an existing vault merely to perform this test.
+
+### 10.1. Inspect encrypted records and scan SQLite
+
+Use synthetic markers only. Run locally against the development database; scanning all columns may be expensive.
+
+```bash
+docker exec -i open-webui python - <<'PY'
+import sqlite3
+
+markers = ("ENCRYPTED-INFERENCE-TEST-001", "BLUE-4827")
+
+def quote(name):
+    return '"' + name.replace('"', '""') + '"'
+
+with sqlite3.connect(
+    "file:/app/backend/data/webui.db?mode=ro", uri=True
+) as conn:
+    for row in conn.execute("""
+        SELECT id, revision, length(header_envelope), length(body_envelope)
+        FROM encrypted_chat ORDER BY updated_at DESC LIMIT 5
+    """):
+        print(row)
+    tables = conn.execute("""
+        SELECT name FROM sqlite_master
+        WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+    """).fetchall()
+    for marker in markers:
+        total = 0
+        for (table,) in tables:
+            for column in conn.execute(f"PRAGMA table_info({quote(table)})"):
+                name = column[1]
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM {quote(table)} "
+                    f"WHERE instr(CAST({quote(name)} AS TEXT), ?) > 0",
+                    (marker,),
+                ).fetchone()[0]
+                if count:
+                    print(f"{table}.{name}: {count}")
+                    total += count
+        print(f"{marker}: {total} matches")
+PY
+```
+
+The original ENCRYPTED-INFERENCE-TEST-001 scan returned zero matches and revision 5 for two successful turns. The expanded scan including BLUE-4827 is a follow-up command, not a recorded result. This checks logical SQLite table values only, not logs, WAL files, caches or inference provider storage.
+
+## 11. Stop the local environment
 
 Stop Vite with Ctrl+C, then stop Docker services:
 
