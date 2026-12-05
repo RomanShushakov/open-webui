@@ -7,6 +7,7 @@
 	import UnlockVault from './UnlockVault.svelte';
 	import ExportVault from './ExportVault.svelte';
 	import ImportVault from './ImportVault.svelte';
+	import ChangePassphrase from './ChangePassphrase.svelte';
 
 	const vaultState = encryptionVaultController.state;
 
@@ -42,6 +43,8 @@
 				Exporting vault backup
 			{:else if $vaultState.operation === 'importBackup'}
 				Restoring encryption vault
+			{:else if $vaultState.operation === 'changePassphrase'}
+				Changing vault passphrase
 			{:else}
 				Initializing encryption vault
 			{/if}
@@ -90,6 +93,8 @@
 		</button>
 
 		<ExportVault />
+
+		<ChangePassphrase />
 	{/if}
 
 	{#if $user && $vaultState.accountId === $user.id && $vaultState.error}
