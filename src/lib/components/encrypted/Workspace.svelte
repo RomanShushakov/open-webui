@@ -16,6 +16,14 @@
 
 	import { EncryptedChatApiError } from '$lib/apis/encrypted-chats';
 
+	import {
+		getInferenceModels,
+		generateEncryptedChatResponse,
+		EncryptedChatInferenceError
+	} from '$lib/resource-encryption/inference';
+
+	import type { EncryptedChatModel } from '$lib/resource-encryption/inference';
+
 	export let sidebarOpen = true;
 
 	export let onManageVault: () => void;
@@ -29,6 +37,15 @@
 	let destroyed = false;
 
 	let hasMore = false;
+
+	let models: EncryptedChatModel[] = [];
+	let selectedModelId = '';
+
+	let generating = false;
+	let streamedContent = '';
+
+	let inferenceController: AbortController | null = null;
+	let modelsController: AbortController | null = null;
 
 	const PAGE_SIZE = 50;
 
@@ -49,12 +66,62 @@
 		hasMore = false;
 	}
 
+	async function loadModels() {
+		const controller = new AbortController();
+
+		modelsController?.abort();
+		modelsController = controller;
+
+		try {
+			const access = encryptionVaultController.getResourceAccess();
+
+			const result = await getInferenceModels(getToken(), controller.signal);
+
+			if (destroyed || controller.signal.aborted) {
+				return;
+			}
+
+			encryptionVaultController.assertResourceAccess(access);
+
+			models = result;
+
+			if (!models.some((model) => model.id === selectedModelId)) {
+				selectedModelId = models[0]?.id ?? '';
+			}
+		} catch {
+			if (!destroyed && !controller.signal.aborted) {
+				error = 'Unable to load inference models.';
+			}
+		} finally {
+			if (modelsController === controller) {
+				modelsController = null;
+			}
+		}
+	}
+
+	function stopGeneration() {
+		inferenceController?.abort();
+	}
+
 	onMount(() => {
 		void refreshChats();
+		void loadModels();
 	});
 
 	onDestroy(() => {
 		destroyed = true;
+
+		inferenceController?.abort();
+		modelsController?.abort();
+
+		inferenceController = null;
+		modelsController = null;
+
+		models = [];
+		selectedModelId = '';
+
+		generating = false;
+		streamedContent = '';
 
 		clearState();
 	});
@@ -70,6 +137,10 @@
 			}
 
 			return `Encrypted chat request failed (${cause.status}).`;
+		}
+
+		if (cause instanceof EncryptedChatInferenceError) {
+			return `Model inference failed (${cause.status}).`;
 		}
 
 		return 'Encrypted chat operation failed.';
@@ -179,7 +250,15 @@
 	}
 
 	async function sendMessage(content: string): Promise<boolean> {
-		return await execute(async (token) => {
+		if (!selectedModelId || busy || destroyed) {
+			return false;
+		}
+
+		const modelId = selectedModelId;
+
+		let userMessageSaved = false;
+
+		const succeeded = await execute(async (token) => {
 			const access = encryptionVaultController.getResourceAccess();
 
 			let chat = activeChat;
@@ -227,7 +306,13 @@
 			activeChat = saved;
 
 			updateSummary(saved);
+
+			userMessageSaved = true;
+
+			await generateAssistantResponse(token, saved, modelId);
 		});
+
+		return succeeded || userMessageSaved;
 	}
 
 	async function removeChat() {
@@ -252,6 +337,94 @@
 
 			chats = chats.filter((item) => item.id !== chat.record.id);
 		});
+	}
+
+	async function generateAssistantResponse(
+		token: string,
+		chat: OpenedEncryptedChat,
+		modelId: string
+	): Promise<void> {
+		const access = encryptionVaultController.getResourceAccess();
+
+		const controller = new AbortController();
+
+		inferenceController = controller;
+
+		generating = true;
+		streamedContent = '';
+
+		try {
+			const content = await generateEncryptedChatResponse(
+				token,
+				modelId,
+				chat.body.messages.map(({ role, content }) => ({
+					role,
+					content
+				})),
+				controller.signal,
+				(delta) => {
+					if (destroyed || controller.signal.aborted) {
+						return;
+					}
+
+					encryptionVaultController.assertResourceAccess(access);
+
+					streamedContent += delta;
+				}
+			);
+
+			if (destroyed || controller.signal.aborted) {
+				return;
+			}
+
+			encryptionVaultController.assertResourceAccess(access);
+
+			if (!content.trim()) {
+				throw new Error('Empty model response');
+			}
+
+			const updated: OpenedEncryptedChat = {
+				record: chat.record,
+				header: chat.header,
+				body: {
+					...chat.body,
+					messages: [
+						...chat.body.messages,
+						{
+							id: crypto.randomUUID(),
+							role: 'assistant',
+							content,
+							timestamp: Math.floor(Date.now() / 1000)
+						}
+					]
+				}
+			};
+
+			const saved = await encryptedChatService.save(token, updated);
+
+			if (destroyed) {
+				return;
+			}
+
+			encryptionVaultController.assertResourceAccess(access);
+
+			activeChat = saved;
+
+			updateSummary(saved);
+		} catch (cause) {
+			if (!controller.signal.aborted) {
+				throw cause;
+			}
+		} finally {
+			if (inferenceController === controller) {
+				inferenceController = null;
+			}
+
+			if (!destroyed) {
+				generating = false;
+				streamedContent = '';
+			}
+		}
 	}
 </script>
 
@@ -311,6 +484,16 @@
 	{/if}
 
 	{#key activeChat?.record.id ?? 'new'}
-		<Chat chat={activeChat} {busy} onSend={sendMessage} onDelete={() => void removeChat()} />
+		<Chat
+			chat={activeChat}
+			{busy}
+			{models}
+			bind:selectedModelId
+			{generating}
+			{streamedContent}
+			onStop={stopGeneration}
+			onSend={sendMessage}
+			onDelete={() => void removeChat()}
+		/>
 	{/key}
 </main>

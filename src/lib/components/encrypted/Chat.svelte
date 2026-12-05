@@ -3,6 +3,8 @@
 
 	import type { OpenedEncryptedChat } from '$lib/resource-encryption/chats';
 
+	import type { EncryptedChatModel } from '$lib/resource-encryption/inference';
+
 	export let chat: OpenedEncryptedChat | null = null;
 	export let busy = false;
 
@@ -12,6 +14,14 @@
 	let prompt = '';
 	let confirmingDelete = false;
 
+	export let models: EncryptedChatModel[] = [];
+	export let selectedModelId = '';
+
+	export let generating = false;
+	export let streamedContent = '';
+
+	export let onStop: () => void;
+
 	onDestroy(() => {
 		prompt = '';
 		confirmingDelete = false;
@@ -20,7 +30,7 @@
 	async function submit() {
 		const content = prompt.trim();
 
-		if (!content || busy) {
+		if (!content || busy || !selectedModelId) {
 			return;
 		}
 
@@ -50,6 +60,23 @@
 			</div>
 
 			<div class="text-xs text-base-500">Client-side encrypted persistence</div>
+
+			<select
+				bind:value={selectedModelId}
+				disabled={busy || models.length === 0}
+				aria-label="Select model"
+				class="mt-2 max-w-full rounded-lg bg-transparent border border-base-200 dark:border-base-700 px-2 py-1 text-sm outline-none"
+			>
+				{#if models.length === 0}
+					<option value=""> No models available </option>
+				{/if}
+
+				{#each models as model (model.id)}
+					<option value={model.id}>
+						{model.name}
+					</option>
+				{/each}
+			</select>
 		</div>
 
 		{#if chat}
@@ -102,6 +129,17 @@
 						</div>
 					</div>
 				{/each}
+				{#if generating}
+					<div class="flex justify-start">
+						<div class="max-w-[85%] min-w-0 whitespace-pre-wrap break-words py-2">
+							{#if streamedContent}
+								{streamedContent}
+							{:else}
+								<span class="text-sm text-base-500 animate-pulse"> Generating... </span>
+							{/if}
+						</div>
+					</div>
+				{/if}
 			</div>
 		{:else}
 			<div class="h-full flex flex-col items-center justify-center px-6 text-center">
@@ -129,26 +167,37 @@
 
 			<div class="flex items-center justify-between">
 				<span class="text-xs text-base-500">
-					{busy ? 'Processing...' : 'Encrypted workspace'}
+					{generating ? 'Generating...' : busy ? 'Processing...' : 'Encrypted workspace'}
 				</span>
 
-				<button
-					type="submit"
-					disabled={busy || !prompt.trim()}
-					aria-label="Send message"
-					class="size-8 rounded-full bg-base-900 text-white dark:bg-white dark:text-black flex items-center justify-center disabled:opacity-30"
-				>
-					<svg
-						xmlns="http://www.w3.org/2000/svg"
-						viewBox="0 0 24 24"
-						fill="none"
-						stroke="currentColor"
-						stroke-width="2"
-						class="size-5"
+				{#if generating}
+					<button
+						type="button"
+						aria-label="Stop generation"
+						class="size-8 rounded-full bg-base-900 text-white dark:bg-white dark:text-black flex items-center justify-center"
+						on:click={onStop}
 					>
-						<path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m-6 6 6-6 6 6" />
-					</svg>
-				</button>
+						<span class="size-3 rounded-sm bg-current"></span>
+					</button>
+				{:else}
+					<button
+						type="submit"
+						disabled={busy || !prompt.trim() || !selectedModelId}
+						aria-label="Send message"
+						class="size-8 rounded-full bg-base-900 text-white dark:bg-white dark:text-black flex items-center justify-center disabled:opacity-30"
+					>
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							class="size-5"
+						>
+							<path stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m-6 6 6-6 6 6" />
+						</svg>
+					</button>
+				{/if}
 			</div>
 		</form>
 	</div>
