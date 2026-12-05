@@ -6,9 +6,8 @@
 	import AccountPending from '$lib/components/layout/Overlay/AccountPending.svelte';
 	import { encryptionVaultController } from '$lib/resource-encryption/vault';
 	import VaultStatus from '$lib/components/encrypted/VaultStatus.svelte';
-	import Sidebar from '$lib/components/encrypted/Sidebar.svelte';
 	import { mobile } from '$lib/stores';
-	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
+	import Workspace from '$lib/components/encrypted/Workspace.svelte';
 
 	const vaultState = encryptionVaultController.state;
 	let managingVault = false;
@@ -22,7 +21,12 @@
 		$vaultState.status === 'unlocked' &&
 		$vaultState.operation === null;
 
-	$: if (!workspaceAvailable) {
+	$: if (
+		!$user ||
+		$vaultState.accountId !== $user.id ||
+		$vaultState.status !== 'unlocked' ||
+		$vaultState.runtimeStatus !== 'ready'
+	) {
 		managingVault = false;
 	}
 
@@ -85,8 +89,8 @@
 			{:else}
 				{#key $user.id}
 					{#if workspaceAvailable && !managingVault}
-						<Sidebar
-							bind:open={sidebarOpen}
+						<Workspace
+							bind:sidebarOpen
 							onManageVault={() => {
 								managingVault = true;
 							}}
@@ -96,27 +100,6 @@
 								});
 							}}
 						/>
-
-						<main
-							id="main-content"
-							class="flex-1 min-w-0 h-full overflow-auto"
-							style:margin-left={!$mobile && sidebarOpen ? '245px' : '0'}
-						>
-							{#if $mobile}
-								<div class="px-2 pt-1">
-									<button
-										type="button"
-										class="flex size-8.5 items-center justify-center rounded-lg hover:bg-base-100 dark:hover:bg-base-800 transition"
-										aria-label="Open Sidebar"
-										on:click={() => (sidebarOpen = true)}
-									>
-										<SidebarIcon className="size-4" />
-									</button>
-								</div>
-							{/if}
-
-							<slot />
-						</main>
 					{:else}
 						<main id="main-content" class="flex-1 min-w-0 overflow-auto">
 							<div class="flex flex-col h-full">

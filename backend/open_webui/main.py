@@ -187,6 +187,10 @@ from open_webui.routers import (
     users,
     utils,
     videos,
+
+    # owui_fork
+    chats,
+    encrypted_chats,
 )
 from open_webui.routers.retrieval import (
     get_ef,
@@ -849,6 +853,14 @@ app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(comments.router, prefix='/api/v1/comments', tags=['comments'])
 app.include_router(notes.router, prefix='/api/v1/notes', tags=['notes'])
 app.include_router(search.router, prefix='/api/v1/search', tags=['search'])
+
+
+# owui_fork
+app.include_router(
+    encrypted_chats.router,
+    prefix='/api/v1/encrypted-chats',
+    tags=['encrypted-chats'],
+)
 
 
 app.include_router(models.router, prefix='/api/v1/models', tags=['models'])

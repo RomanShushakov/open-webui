@@ -9,9 +9,18 @@
 
 	import SidebarIcon from '$lib/components/icons/Sidebar.svelte';
 
+	import type { EncryptedChatSummary } from '$lib/resource-encryption/chats';
+
 	export let open = true;
 	export let onManageVault: () => void;
 	export let onLock: () => void;
+
+	export let chats: EncryptedChatSummary[] = [];
+	export let selectedChatId: string | null = null;
+	export let busy = false;
+
+	export let onNewChat: () => void;
+	export let onSelectChat: (id: string) => void;
 
 	const i18n: any = getContext('i18n');
 
@@ -174,7 +183,54 @@
 				>
 					<div class="px-3 pt-3 pb-2 text-xs text-base-500">Encrypted Workspace</div>
 
-					<!-- Encrypted resource navigation will be added here. -->
+					<div class="px-1.5">
+						<button
+							type="button"
+							disabled={busy}
+							class="flex items-center gap-2 w-full rounded-xl px-2 py-2 hover:bg-base-100 dark:hover:bg-base-900 transition disabled:opacity-50"
+							on:click={() => {
+								closeMobileSidebar();
+								onNewChat();
+							}}
+						>
+							<svg
+								xmlns="http://www.w3.org/2000/svg"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="1.5"
+								class="size-4"
+							>
+								<path stroke-linecap="round" d="M12 5v14M5 12h14" />
+							</svg>
+
+							New Chat
+						</button>
+					</div>
+
+					<div class="px-3 pt-3 pb-1 text-xs text-base-500">Chats</div>
+
+					<div class="flex flex-col gap-0.5 px-1.5">
+						{#each chats as chat (chat.id)}
+							<button
+								type="button"
+								disabled={busy}
+								aria-current={selectedChatId === chat.id ? 'page' : undefined}
+								class="w-full text-left truncate rounded-xl px-2 py-1.5 transition hover:bg-base-100 dark:hover:bg-base-900 {selectedChatId ===
+								chat.id
+									? 'bg-base-200 dark:bg-base-800'
+									: ''}"
+								on:click={() => {
+									closeMobileSidebar();
+									onSelectChat(chat.id);
+								}}
+							>
+								{chat.title}
+							</button>
+						{:else}
+							<div class="px-2 py-2 text-xs text-base-500">No encrypted chats yet.</div>
+						{/each}
+					</div>
 				</div>
 
 				<div class="px-1 pt-1 pb-1.5 sticky bottom-0 z-10 sidebar">
