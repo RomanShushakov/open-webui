@@ -8,6 +8,7 @@
 	import ExportVault from './ExportVault.svelte';
 	import ImportVault from './ImportVault.svelte';
 	import ChangePassphrase from './ChangePassphrase.svelte';
+	import RemoveLocalVault from './RemoveLocalVault.svelte';
 
 	const vaultState = encryptionVaultController.state;
 
@@ -45,6 +46,8 @@
 				Restoring encryption vault
 			{:else if $vaultState.operation === 'changePassphrase'}
 				Changing vault passphrase
+			{:else if $vaultState.operation === 'removeLocalVault'}
+				Removing local vault
 			{:else}
 				Initializing encryption vault
 			{/if}
@@ -76,7 +79,13 @@
 
 		<p class="text-sm text-base-500">Unlock your vault to access encrypted resources.</p>
 
-		<UnlockVault />
+		{#key $vaultState.accountId}
+			<UnlockVault />
+
+			<ExportVault />
+
+			<RemoveLocalVault />
+		{/key}
 	{:else if $vaultState.status === 'unlocked'}
 		<h2 class="text-xl font-semibold mb-3">Encryption vault unlocked</h2>
 

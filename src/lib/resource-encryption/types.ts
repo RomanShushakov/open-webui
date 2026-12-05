@@ -46,7 +46,8 @@ export type EncryptionVaultOperation =
   | 'forceLock'
   | 'exportBackup'
   | 'importBackup'
-  | 'changePassphrase';
+  | 'changePassphrase'
+  | 'removeLocalVault';
 
 
 // Application vault error.

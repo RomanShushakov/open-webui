@@ -418,6 +418,15 @@ export class EncryptionVaultController {
   }
 
 
+  // Remove the locked vault from local persistent storage.
+
+  async removeLocalVault(): Promise<void> {
+    await this.execute('removeLocalVault', async (client) => {
+      await client.removeLocalVault();
+    });
+  }
+
+
   // Terminate the runtime while retaining the account binding.
 
   terminate(): void {
