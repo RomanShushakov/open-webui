@@ -1603,6 +1603,264 @@ describe('EncryptionVaultController', () => {
   });
 
 
+  // Unexpected runtime failure handling.
+
+  it('invalidates an idle unlocked vault after a Worker failure', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    sdk.instances[0].state = 'failed';
+
+    expect(get(controller.state)).toEqual({
+      accountId: 'account-a',
+      runtimeStatus: 'failed',
+      status: 'uninitialized',
+      vaultId: null,
+      operation: null,
+      error: {
+        code: ErrorCode.WORKER_FAILED
+      }
+    });
+
+    expect(sdk.instances[0].terminate).toHaveBeenCalledTimes(1);
+
+    expect(sdk.instances).toHaveLength(1);
+  });
+
+
+  it('invalidates vault state after unexpected Worker termination', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    sdk.instances[0].state = 'terminated';
+
+    expect(get(controller.state)).toEqual({
+      accountId: 'account-a',
+      runtimeStatus: 'failed',
+      status: 'uninitialized',
+      vaultId: null,
+      operation: null,
+      error: {
+        code: ErrorCode.WORKER_TERMINATED
+      }
+    });
+
+    expect(sdk.instances).toHaveLength(1);
+  });
+
+
+  it('invalidates resource access after an unexpected runtime failure', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    const access = controller.getResourceAccess();
+
+    expect(controller.isResourceAccessCurrent(access)).toBe(true);
+
+    sdk.instances[0].state = 'failed';
+
+    expect(controller.isResourceAccessCurrent(access)).toBe(false);
+
+    expect(() => controller.getResourceAccess()).toThrow(
+      ResourceEncryptionError
+    );
+
+    expect(() => controller.assertResourceAccess(access)).toThrow(
+      ResourceEncryptionError
+    );
+
+    expect(() => controller.getResourceSession(access)).toThrow(
+      ResourceEncryptionError
+    );
+  });
+
+
+  it('recovers a persistent vault after an idle Worker failure', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    const vaultId = get(controller.state).vaultId;
+    const previous = controller.getResourceAccess();
+
+    sdk.instances[0].state = 'failed';
+
+    await controller.recover();
+
+    expect(sdk.instances).toHaveLength(2);
+
+    expect(sdk.instances[0].terminate).toHaveBeenCalledTimes(1);
+
+    expect(get(controller.state)).toEqual({
+      accountId: 'account-a',
+      runtimeStatus: 'ready',
+      status: 'locked',
+      vaultId,
+      operation: null,
+      error: null
+    });
+
+    await controller.unlock(testPassphrase());
+
+    const current = controller.getResourceAccess();
+
+    expect(controller.isResourceAccessCurrent(previous)).toBe(false);
+    expect(controller.isResourceAccessCurrent(current)).toBe(true);
+  });
+
+
+  it('rejects obsolete operation results after a runtime failure', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    const started = deferred<void>();
+    const completion = deferred<string>();
+
+    sdk.instances[0].exportBackup.mockImplementationOnce(() => {
+      started.resolve();
+
+      return completion.promise;
+    });
+
+    const pending = controller.exportBackup();
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    await started.promise;
+
+    sdk.instances[0].state = 'failed';
+
+    const failed = get(controller.state);
+
+    expect(failed).toMatchObject({
+      runtimeStatus: 'failed',
+      status: 'uninitialized',
+      operation: null,
+      error: {
+        code: ErrorCode.WORKER_FAILED
+      }
+    });
+
+    completion.resolve('obsolete-backup');
+
+    await result;
+
+    expect(get(controller.state)).toBe(failed);
+  });
+
+
+  it('preserves the recovered runtime after an obsolete operation completes', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    const started = deferred<void>();
+    const completion = deferred<string>();
+
+    sdk.instances[0].exportBackup.mockImplementationOnce(() => {
+      started.resolve();
+
+      return completion.promise;
+    });
+
+    const pending = controller.exportBackup();
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    await started.promise;
+
+    sdk.instances[0].state = 'failed';
+
+    await controller.recover();
+
+    const current = get(controller.state);
+
+    completion.resolve('obsolete-backup');
+
+    await result;
+
+    expect(get(controller.state)).toBe(current);
+
+    expect(current).toMatchObject({
+      runtimeStatus: 'ready',
+      status: 'locked',
+      operation: null,
+      error: null
+    });
+
+    expect(sdk.instances[1].terminate).not.toHaveBeenCalled();
+  });
+
+
+  it('invalidates vault state after a runtime failure during initialization', async () => {
+    controller.setAccount('account-a');
+
+    const pending = controller.initialize();
+
+    const result = expect(pending).rejects.toMatchObject({
+      code: ErrorCode.WORKER_TERMINATED
+    });
+
+    sdk.instances[0].state = 'failed';
+
+    const failed = get(controller.state);
+
+    expect(failed).toEqual({
+      accountId: 'account-a',
+      runtimeStatus: 'failed',
+      status: 'uninitialized',
+      vaultId: null,
+      operation: null,
+      error: {
+        code: ErrorCode.WORKER_FAILED
+      }
+    });
+
+    await result;
+
+    expect(get(controller.state)).toBe(failed);
+  });
+
+
+  it('does not publish a runtime failure during intentional termination', async () => {
+    controller.setAccount('account-a');
+
+    await controller.create(testPassphrase());
+
+    const states: EncryptionVaultState[] = [];
+
+    const unsubscribe = controller.state.subscribe((state) => {
+      states.push(state);
+    });
+
+    try {
+      controller.terminate();
+
+      expect(get(controller.state)).toEqual({
+        accountId: 'account-a',
+        runtimeStatus: 'inactive',
+        status: 'uninitialized',
+        vaultId: null,
+        operation: null,
+        error: null
+      });
+
+      expect(
+        states.some((state) => state.runtimeStatus === 'failed')
+      ).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
 
   // Generation-bound resource access.
 
@@ -1741,5 +1999,4 @@ describe('EncryptionVaultController', () => {
       controller.assertResourceAccess(previous);
     }).toThrow(ResourceEncryptionError);
   });
-
 });

@@ -16,6 +16,7 @@ import {
 
 import type {
   EncryptionSession,
+  EncryptionRuntimeFailure,
   EncryptionResourceAccess,
   EncryptionVaultOperation,
   EncryptionVaultState
@@ -76,7 +77,11 @@ export class EncryptionVaultController {
 
   constructor(
     private readonly manager: EncryptionClientManager
-  ) { }
+  ) {
+    this.manager.subscribeFailure((failure) => {
+      this.handleRuntimeFailure(failure);
+    });
+  }
 
 
   // Capture the current resource access authorization.
@@ -174,6 +179,37 @@ export class EncryptionVaultController {
     this.accessGeneration += 1;
 
     this.resourceSession = null;
+  }
+
+
+  // Invalidate application state after an unexpected runtime failure.
+
+  private handleRuntimeFailure(
+    failure: EncryptionRuntimeFailure
+  ): void {
+    if (
+      this.accountId === null ||
+      this.accountId !== failure.accountId
+    ) {
+      return;
+    }
+
+    this.generation += 1;
+
+    this.invalidateResourceAccess();
+
+    this.activeOperation = null;
+
+    const code =
+      failure.state === 'failed'
+        ? ErrorCode.WORKER_FAILED
+        : ErrorCode.WORKER_TERMINATED;
+
+    this.publish({
+      ...initialState(this.accountId),
+      runtimeStatus: 'failed',
+      error: { code }
+    });
   }
 
 
@@ -450,10 +486,6 @@ export class EncryptionVaultController {
       }
     }
   }
-
-
-
-  // Reconcile application state after a failed vault operation.
 
 
   // Reconcile application state after a failed vault operation.
