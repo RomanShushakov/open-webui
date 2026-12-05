@@ -7,6 +7,7 @@
 	const MAX_BACKUP_FILE_SIZE = 64 * 1024;
 
 	let file: File | null = null;
+	let fileInput: HTMLInputElement;
 	let passphrase = '';
 	let importing = false;
 	let validationError = '';
@@ -89,18 +90,65 @@
 	<p class="mt-2 text-sm text-base-500">Select your vault backup and enter its passphrase.</p>
 
 	<form class="flex flex-col gap-3 mt-4 text-left" on:submit|preventDefault={importVault}>
-		<label class="flex flex-col gap-1">
-			<span class="text-sm font-medium"> Vault backup </span>
+		<div class="flex flex-col gap-2">
+			<span class="text-sm font-medium">Vault backup</span>
 
 			<input
+				bind:this={fileInput}
 				type="file"
 				accept=".json,application/json"
 				on:change={selectFile}
 				disabled={importing}
-				class="w-full text-sm"
-				required
+				class="hidden"
+				aria-label="Vault backup"
 			/>
-		</label>
+
+			<button
+				type="button"
+				disabled={importing}
+				on:click={() => fileInput.click()}
+				class="w-full flex items-center gap-3 p-4 rounded-lg
+		       border border-dashed
+		       border-base-300 dark:border-base-600
+		       hover:bg-base-100 dark:hover:bg-base-800
+		       transition-colors text-left
+		       disabled:opacity-50"
+			>
+				<div class="shrink-0 p-2 rounded-lg bg-base-100 dark:bg-base-800">
+					<svg
+						xmlns="http://www.w3.org/2000/svg"
+						viewBox="0 0 24 24"
+						fill="none"
+						stroke="currentColor"
+						stroke-width="1.5"
+						stroke-linecap="round"
+						stroke-linejoin="round"
+						class="size-6"
+						aria-hidden="true"
+					>
+						{#if file}
+							<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+							<path d="M14 2v6h6" />
+							<path d="m9 15 2 2 4-4" />
+						{:else}
+							<path d="M12 16V4" />
+							<path d="m7 9 5-5 5 5" />
+							<path d="M4 16v4h16v-4" />
+						{/if}
+					</svg>
+				</div>
+
+				<div class="flex-1 min-w-0">
+					<p class="text-sm font-medium truncate">
+						{file ? file.name : 'Choose backup file'}
+					</p>
+
+					<p class="mt-1 text-xs text-base-500">
+						{file ? 'Click to choose another file' : 'JSON backup file'}
+					</p>
+				</div>
+			</button>
+		</div>
 
 		<label class="flex flex-col gap-1">
 			<span class="text-sm font-medium"> Backup passphrase </span>
