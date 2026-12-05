@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { user } from '$lib/stores';
+
+	import VaultStatus from '$lib/components/encrypted/VaultStatus.svelte';
 </script>
 
 <div class="flex flex-col h-full">
@@ -14,12 +16,10 @@
 	</header>
 
 	<div class="flex flex-1 items-center justify-center p-6">
-		<div class="max-w-md text-center">
-			<h2 class="text-2xl font-semibold mb-3">Encrypted Workspace</h2>
+		<div class="w-full max-w-md">
+			<VaultStatus />
 
-			<p class="text-sm text-base-500 mb-4">Client-side encrypted resources.</p>
-
-			<p class="text-sm text-base-500">
+			<p class="mt-6 text-sm text-center text-base-500">
 				Signed in as {$user?.name}
 			</p>
 		</div>
